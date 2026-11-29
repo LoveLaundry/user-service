@@ -19,7 +19,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from ..auth_helper import create_access_token, get_current_user
-from ..database.main_db import laundries_collection, users_collection
+from ..database.main_db import (
+    _db,
+    client_accounts_collection,
+    hotels_collection,
+    laundries_collection,
+    shops_collection,
+    users_collection,
+)
 from ..memberships import (
     ACTIVE,
     VALID_STATUSES,
@@ -31,6 +38,15 @@ from ..memberships import (
 )
 
 router = APIRouter(tags=["laundries"])
+
+# Quotations live in their own service database on the same cluster. The tree
+# reader needs that name, so keep it configurable instead of hard-coding it in
+# the endpoint body (the local default matches quotation-service/.env).
+QUOTATIONS_DB_NAME = (os.getenv("QUOTATIONS_DB_NAME") or "quotations_db").strip()
+QUOTATIONS_COLLECTION = (os.getenv("QUOTATIONS_COLLECTION") or "quotations").strip()
+QUOTATION_HOTEL_LINKS_COLLECTION = (
+    os.getenv("QUOTATION_HOTEL_LINKS_COLLECTION") or "quotation_hotel_links"
+).strip()
 
 MAX_SEARCH_LENGTH = 100
 EDITABLE_FIELDS = (
@@ -414,6 +430,271 @@ def switch_laundry(
         "access_token": create_access_token(token_data),
         "token_type": "bearer",
         "user": _user_response(user),
+    }
+
+
+@router.get("/platform/hierarchy")
+def get_platform_hierarchy(
+    current_user: dict = Depends(require_platform_admin),
+):
+    """Retrieve full platform hierarchy: Platform Admin -> Laundries -> Hotels, Shops, Users, Quotations."""
+    laundries_docs = list(laundries_collection.find())
+    hotels_docs = list(hotels_collection.find())
+    shops_docs = list(shops_collection.find())
+    users_docs = list(users_collection.find())
+    client_accounts_docs = list(client_accounts_collection.find())
+
+    # Also fetch quotations and their side-car hotel links across known DB names
+    quotations_list = []
+    link_docs = []
+    seen_qids = set()
+    seen_link_ids: set[str] = set()
+    db_candidates = [
+        QUOTATIONS_DB_NAME,
+        "quotations_db",
+        "quotations",
+        "laundry_db",
+        _db.name,
+    ]
+    # Preserve the configured name first, then drop repeats.
+    seen_db_names: set[str] = set()
+    for db_name in db_candidates:
+        if not db_name or db_name in seen_db_names:
+            continue
+        seen_db_names.add(db_name)
+        try:
+            database = _db.client[db_name]
+        except Exception:
+            continue
+
+        # Links are the authoritative contract association. They live beside
+        # quotations in the quotation-service database and never rewrite the
+        # quotation document.
+        try:
+            for link in database[QUOTATION_HOTEL_LINKS_COLLECTION].find():
+                link_id = str(link.get("_id") or link.get("link_id") or "")
+                if link_id and link_id not in seen_link_ids:
+                    seen_link_ids.add(link_id)
+                    link_docs.append(link)
+        except Exception:
+            pass
+
+        try:
+            coll = database[QUOTATIONS_COLLECTION]
+            for q in coll.find():
+                qid = str(q.get("_id"))
+                if qid in seen_qids:
+                    continue
+                seen_qids.add(qid)
+                client_name = q.get("client_name")
+                quotation_title = q.get("quotation_title")
+                if isinstance(client_name, dict) and "ciphertext" in client_name:
+                    try:
+                        from ..crypto_helper import decrypt_dict
+                        dec = decrypt_dict(q, ["client_name", "quotation_title"])
+                        client_name = dec.get("client_name")
+                        quotation_title = dec.get("quotation_title")
+                    except Exception:
+                        client_name = "Quotation"
+                line_items = q.get("line_items") or []
+                quotations_list.append({
+                    "id": qid,
+                    "client_name": client_name or "Walk In",
+                    "quotation_title": quotation_title,
+                    "status": q.get("status", "draft"),
+                    "tag": q.get("tag", "shop"),
+                    "hotel_id": q.get("hotel_id"),
+                    "shop_id": q.get("shop_id"),
+                    "laundry_id": q.get("laundry_id") or "lovelaundry",
+                    "items_count": len(line_items) if isinstance(line_items, list) else 0,
+                    "created_at": str(q.get("created_at") or ""),
+                    "updated_at": str(q.get("updated_at") or ""),
+                })
+        except Exception:
+            pass
+
+    # Apply link state to the read model. An explicit unlink hides the legacy
+    # field even though the stored quotation is never modified.
+    link_states: dict[tuple[str, str], str | None] = {}
+    for link in link_docs:
+        key = (
+            str(link.get("laundry_id") or "lovelaundry"),
+            str(link.get("quotation_id") or ""),
+        )
+        if not key[1]:
+            continue
+        if str(link.get("status") or "ACTIVE").upper() == "ACTIVE" and link.get("hotel_id"):
+            link_states[key] = str(link.get("hotel_id"))
+        else:
+            link_states.setdefault(key, None)
+    for quotation in quotations_list:
+        key = (str(quotation.get("laundry_id") or "lovelaundry"), str(quotation.get("id")))
+        if key in link_states:
+            quotation["hotel_id"] = link_states[key]
+
+    # Fallback default laundry if collection is empty
+    if not laundries_docs:
+        laundries_docs = [{
+            "_id": "lovelaundry",
+            "laundry_id": "lovelaundry",
+            "name": "LoveLaundry (Head Office)",
+            "status": "ACTIVE",
+            "location": "Main Facility",
+        }]
+
+    laundries_res = []
+    for l_doc in laundries_docs:
+        lid = l_doc.get("laundry_id") or "lovelaundry"
+
+        # Hotels under this laundry
+        laundry_hotels = []
+        for h in hotels_docs:
+            assoc = h.get("associated_laundry_id") or "lovelaundry"
+            if assoc == lid or (lid == "lovelaundry" and not h.get("associated_laundry_id")):
+                hid = h.get("hotel_id")
+                h_users = [
+                    {
+                        "auth_id": ca.get("auth_id"),
+                        "user_name": ca.get("user_name") or ca.get("client_name"),
+                        "role": ca.get("role_id") or ca.get("role") or "HOTEL_MANAGER",
+                        "status": ca.get("status", "ACTIVE"),
+                    }
+                    for ca in client_accounts_docs
+                    if ca.get("hotel_id") == hid
+                ]
+                h_quotations = [
+                    q for q in quotations_list if q.get("hotel_id") == hid
+                ]
+                laundry_hotels.append({
+                    "id": str(h.get("_id", hid)),
+                    "hotel_id": hid,
+                    "name": h.get("name"),
+                    "hotel_code": h.get("hotel_code"),
+                    "status": h.get("status", "ACTIVE"),
+                    "location": h.get("location"),
+                    "address": h.get("address"),
+                    "contact_number": h.get("contact_number"),
+                    "email": h.get("email"),
+                    "icon": h.get("icon") or "🏨",
+                    "subscription_plan": h.get("subscription_plan"),
+                    "assigned_users": h_users,
+                    "linked_quotations": h_quotations,
+                    "stats": {
+                        "quotations_count": len(h_quotations),
+                        "users_count": len(h_users),
+                    },
+                })
+
+        # Shops under this laundry
+        laundry_shops = []
+        for s in shops_docs:
+            assoc = s.get("associated_laundry_id") or "lovelaundry"
+            if assoc == lid or (lid == "lovelaundry" and not s.get("associated_laundry_id")):
+                sid = s.get("shop_id")
+                s_users = [
+                    {
+                        "auth_id": ca.get("auth_id"),
+                        "user_name": ca.get("user_name") or ca.get("client_name"),
+                        "role": ca.get("role_id") or ca.get("role") or "SHOP_STAFF",
+                        "status": ca.get("status", "ACTIVE"),
+                    }
+                    for ca in client_accounts_docs
+                    if ca.get("shop_id") == sid
+                ]
+                laundry_shops.append({
+                    "id": str(s.get("_id", sid)),
+                    "shop_id": sid,
+                    "name": s.get("name"),
+                    "shop_code": s.get("shop_code"),
+                    "status": s.get("status", "ACTIVE"),
+                    "location": s.get("location"),
+                    "address": s.get("address"),
+                    "contact_number": s.get("contact_number"),
+                    "email": s.get("email"),
+                    "icon": s.get("icon") or "🏪",
+                    "assigned_users": s_users,
+                    "stats": {
+                        "users_count": len(s_users),
+                    },
+                })
+
+        # Assigned internal users under this laundry
+        laundry_users = []
+        for u in users_docs:
+            mems = effective_memberships(u)
+            belongs = any(m.get("id") == lid for m in mems) if mems else (lid == "lovelaundry")
+            if belongs:
+                laundry_users.append({
+                    "id": str(u.get("_id")),
+                    "auth_id": u.get("auth_id"),
+                    "user_name": u.get("user_name"),
+                    "email": u.get("email") if isinstance(u.get("email"), str) else u.get("auth_id"),
+                    "role_id": str(u.get("role_id") or "").upper(),
+                    "status": u.get("status", "ACTIVE"),
+                    "designation": u.get("designation"),
+                })
+
+        # Quotations under this laundry
+        laundry_quotations = [
+            q for q in quotations_list if q.get("laundry_id") == lid or (lid == "lovelaundry" and not q.get("laundry_id"))
+        ]
+        linked_q = [q for q in laundry_quotations if q.get("hotel_id")]
+        unlinked_q = [q for q in laundry_quotations if not q.get("hotel_id")]
+
+        laundries_res.append({
+            "id": str(l_doc.get("_id", lid)),
+            "laundry_id": lid,
+            "name": l_doc.get("name"),
+            "br_number": l_doc.get("br_number"),
+            "location": l_doc.get("location"),
+            "address": l_doc.get("address"),
+            "contact_number": l_doc.get("contact_number"),
+            "email": l_doc.get("email"),
+            "status": l_doc.get("status", "ACTIVE"),
+            "icon": l_doc.get("icon") or "🏭",
+            "logo_url": l_doc.get("logo_url"),
+            "subscription_plan": l_doc.get("subscription_plan"),
+            "plan_limits": l_doc.get("plan_limits"),
+            "hotels": laundry_hotels,
+            "shops": laundry_shops,
+            "assigned_users": laundry_users,
+            "quotations": laundry_quotations,
+            "stats": {
+                "hotels_count": len(laundry_hotels),
+                "shops_count": len(laundry_shops),
+                "users_count": len(laundry_users),
+                "quotations_count": len(laundry_quotations),
+                "linked_quotations_count": len(linked_q),
+                "unlinked_quotations_count": len(unlinked_q),
+            },
+        })
+
+    all_unlinked = [q for q in quotations_list if not q.get("hotel_id")]
+    total_hotels = sum(len(l["hotels"]) for l in laundries_res)
+    total_shops = sum(len(l["shops"]) for l in laundries_res)
+    total_laundry_users = sum(len(l["assigned_users"]) for l in laundries_res)
+    total_quotes = len(quotations_list)
+    linked_quotes = len([q for q in quotations_list if q.get("hotel_id")])
+
+    return {
+        "platform_admin": {
+            "auth_id": current_user.get("auth_id"),
+            "user_name": current_user.get("user_name") or current_user.get("sub"),
+            "role": "PLATFORM_ADMIN",
+            "status": "ACTIVE",
+        },
+        "stats": {
+            "total_laundries": len(laundries_res),
+            "active_laundries": len([l for l in laundries_res if l["status"] == "ACTIVE"]),
+            "total_hotels": total_hotels,
+            "total_shops": total_shops,
+            "total_users": total_laundry_users,
+            "total_quotations": total_quotes,
+            "linked_quotations": linked_quotes,
+            "unlinked_quotations": len(all_unlinked),
+        },
+        "laundries": laundries_res,
+        "unlinked_quotations": all_unlinked,
     }
 
 
