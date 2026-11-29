@@ -72,6 +72,16 @@ def _slug(value: str) -> str:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+def _entity_key(value: Any) -> str:
+    return str(value or "").strip().lower()
+
+
+def _same_entity(left: Any, right: Any) -> bool:
+    """Compare registry ids case-insensitively, never matching two blanks."""
+    a, b = _entity_key(left), _entity_key(right)
+    return bool(a) and a == b
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -560,10 +570,10 @@ def get_platform_hierarchy(
                         "status": ca.get("status", "ACTIVE"),
                     }
                     for ca in client_accounts_docs
-                    if ca.get("hotel_id") == hid
+                    if _same_entity(ca.get("hotel_id"), hid)
                 ]
                 h_quotations = [
-                    q for q in quotations_list if q.get("hotel_id") == hid
+                    q for q in quotations_list if _same_entity(q.get("hotel_id"), hid)
                 ]
                 laundry_hotels.append({
                     "id": str(h.get("_id", hid)),
@@ -599,7 +609,7 @@ def get_platform_hierarchy(
                         "status": ca.get("status", "ACTIVE"),
                     }
                     for ca in client_accounts_docs
-                    if ca.get("shop_id") == sid
+                    if _same_entity(ca.get("shop_id"), sid)
                 ]
                 laundry_shops.append({
                     "id": str(s.get("_id", sid)),

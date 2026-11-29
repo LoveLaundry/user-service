@@ -149,3 +149,37 @@ def test_non_platform_admin_is_denied(monkeypatch, mocked_db):
         "/platform/hierarchy", headers={"Authorization": f"Bearer {token}"}
     )
     assert response.status_code == 403
+
+
+def test_hierarchy_matches_legacy_hotel_id_spellings(monkeypatch, mocked_db):
+    client, q_db = _fixture(monkeypatch, mocked_db)
+    auth = _seed_platform_admin(mocked_db)
+
+    mocked_db["hotels_collection"].update_one(
+        {"hotel_id": "grand-hotel"},
+        {"$set": {"hotel_id": "Grand-Hotel"}},
+    )
+    q_db["quotations"].insert_one(
+        {
+            "_id": "quote-legacy",
+            "client_name": "Legacy Hotel",
+            "line_items": [],
+            "tag": "shop",
+            "laundry_id": "acme",
+            "status": "draft",
+        }
+    )
+    q_db["quotation_hotel_links"].insert_one(
+        {
+            "link_id": "link-legacy",
+            "quotation_id": "quote-legacy",
+            "laundry_id": "acme",
+            "hotel_id": "grand-hotel",
+            "status": "ACTIVE",
+        }
+    )
+
+    response = client.get("/platform/hierarchy", headers=auth)
+    assert response.status_code == 200, response.text
+    hotel = response.json()["laundries"][0]["hotels"][0]
+    assert [q["id"] for q in hotel["linked_quotations"]] == ["quote-legacy"]
