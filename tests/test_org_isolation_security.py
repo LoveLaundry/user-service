@@ -54,7 +54,8 @@ def test_hotel_role_without_laundry_membership_cannot_login_staff_workspace(clie
 
     res = _login(client, "hotel_admin", "password123")
     assert res.status_code == 403
-    assert "hotel or shop" in str(res.json().get("detail", "")).lower()
+    detail = str(res.json().get("detail", "")).lower()
+    assert "no active laundry workspace" in detail or "hotel or shop" in detail
 
 
 def test_legacy_synthetic_laundry_membership_not_granted_to_hotel_user(client, mocked_db):
@@ -134,3 +135,18 @@ def test_platform_admin_can_list_laundry_registry(client, mocked_db):
     res = client.get("/laundries", headers=_auth(token))
     assert res.status_code == 200
     assert isinstance(res.json().get("items"), list)
+
+def test_hotel_scoped_user_with_admin_role_cannot_login_staff_workspace(client, mocked_db):
+    from user_service.repository_factory import get_repository
+
+    repo = next(get_repository())
+    _create_user(
+        repo,
+        auth_id="hotel_admin_like",
+        user_name="Hotel Admin Like",
+        role_id="ADMIN",
+        hotels=[{"id": "hotel-a", "name": "Hotel A", "role": "HOTEL_ADMIN", "status": "ACTIVE"}],
+    )
+
+    res = _login(client, "hotel_admin_like", "password123")
+    assert res.status_code == 403

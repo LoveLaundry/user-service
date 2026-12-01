@@ -317,17 +317,17 @@ def login(payload: LoginPayload, repo: UserRepository = Depends(get_repository))
     hotel_claims = build_entity_claims(user, "hotels")
     shop_claims = build_entity_claims(user, "shops")
 
-    # Workspace boundary: entity-only accounts (hotel/shop) must not sign into
-    # the laundry staff workspace unless they have an explicit ACTIVE laundry
-    # membership (multi-org assignment). This prevents cross-organisation login.
+    # Workspace boundary: staff login issues a laundry/platform workspace session.
+    # Accounts with no ACTIVE laundry membership (and not platform admins) must not
+    # enter the laundry staff workspace, including hotel/shop organisation users.
     active_laundry_claims = [
         e for e in (laundry_claims.get("laundries") or [])
         if isinstance(e, dict) and str(e.get("status") or "").upper() == "ACTIVE"
     ]
-    if not is_platform and role in entity_only_roles and not active_laundry_claims:
+    if not is_platform and not active_laundry_claims:
         raise HTTPException(
             status_code=403,
-            detail="This account belongs to a hotel/shop workspace. Use the appropriate hotel or shop application to sign in.",
+            detail="This account has no active laundry workspace assignment. Use the correct organisation workspace or contact an administrator.",
         )
 
     token_data = {
