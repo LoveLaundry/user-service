@@ -32,6 +32,7 @@ from ..database.main_db import (
 )
 from ..entity_memberships import normalize_entity_role
 from ..memberships import ACTIVE, VALID_STATUSES, historical_laundry_id, normalize_laundry_id
+from ..tenancy import is_platform_context, resolve_laundry_id
 
 router = APIRouter(tags=["hotels"])
 
@@ -193,6 +194,40 @@ def list_hotels(
     )
     # The paged envelope is part of the platform-admin contract. Echoing the
     # controls keeps the response self-describing without changing filtering.
+    return {
+        "items": [_serialize(d) for d in cursor],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+@router.get("/hotels/available")
+def list_available_hotels(
+    search: Optional[str] = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    current_user: dict = Depends(get_current_user),
+):
+    """List selectable hotels for the active laundry without exposing the registry."""
+    query: Dict[str, Any] = {"status": "ACTIVE"}
+    if not is_platform_context(current_user):
+        query["associated_laundry_id"] = resolve_laundry_id(current_user)
+    if search:
+        pattern = _escape(search)
+        query["$or"] = [
+            {"hotel_id": {"$regex": pattern, "$options": "i"}},
+            {"name": {"$regex": pattern, "$options": "i"}},
+            {"location": {"$regex": pattern, "$options": "i"}},
+        ]
+
+    total = hotels_collection.count_documents(query)
+    cursor = (
+        hotels_collection.find(query)
+        .sort([("name", 1), ("hotel_id", 1)])
+        .skip(offset)
+        .limit(limit)
+    )
     return {
         "items": [_serialize(d) for d in cursor],
         "total": total,

@@ -30,6 +30,7 @@ def _seed_user(
     role: str = "ADMIN",
     hotels: list | None = None,
     hotel_id: str | None = None,
+    laundries: list | None = None,
 ) -> tuple[str, str]:
     if hotels is None and hotel_id:
         hotels = [{"id": hotel_id, "name": "Test Hotel", "role": role, "status": "ACTIVE"}]
@@ -40,6 +41,7 @@ def _seed_user(
         "status": "active",
         "platform_admin": platform_admin,
         "hotels": hotels or [],
+        "laundries": laundries or [],
     }
     result = db["users_collection"].insert_one(encrypt_dict(doc, SENSITIVE_FIELDS))
     uid = str(result.inserted_id)
@@ -52,6 +54,7 @@ def _seed_user(
             "status": "active",
             "platform_admin": platform_admin,
             "hotels": hotels or [],
+            "laundries": laundries or [],
             "hotel_id": hotel_id or "",
         }
     )
@@ -117,6 +120,50 @@ def test_non_platform_admin_cannot_create_hotel(client, mocked_db):
     }
     response = client.post("/hotels", json=payload, headers=headers)
     assert response.status_code == 403
+
+
+def test_laundry_user_lists_only_active_hotels_in_their_scope(client, mocked_db):
+    _seed_hotel(mocked_db, "hotel-one", "Hotel One", laundry_id="laundry-one")
+    _seed_hotel(mocked_db, "hotel-two", "Hotel Two", laundry_id="laundry-two")
+    inactive = _seed_hotel(mocked_db, "hotel-closed", "Closed Hotel", laundry_id="laundry-one")
+    mocked_db["hotels_collection"].update_one(
+        {"hotel_id": inactive["hotel_id"]},
+        {"$set": {"status": "SUSPENDED"}},
+    )
+    _seed_user(
+        mocked_db,
+        "laundry-admin",
+        role="ADMIN",
+        laundries=[{"id": "laundry-one", "status": "ACTIVE"}],
+    )
+    token = create_access_token(
+        {
+            "auth_id": "laundry-admin",
+            "role": "ADMIN",
+            "laundry_id": "laundry-one",
+            "laundries": [{"id": "laundry-one", "status": "ACTIVE"}],
+        }
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+
+    response = client.get("/hotels/available", headers=headers)
+
+    assert response.status_code == 200
+    data = response.json()
+    assert [hotel["hotel_id"] for hotel in data["items"]] == ["hotel-one"]
+    assert data["total"] == 1
+    assert client.get("/hotels", headers=headers).status_code == 403
+
+
+def test_platform_admin_lists_all_active_hotels_as_available(client, mocked_db):
+    _seed_hotel(mocked_db, "hotel-one", "Hotel One", laundry_id="laundry-one")
+    _seed_hotel(mocked_db, "hotel-two", "Hotel Two", laundry_id="laundry-two")
+    _, token = _seed_user(mocked_db, "platform-admin", role="PLATFORM_ADMIN", platform_admin=True)
+
+    response = client.get("/hotels/available", headers={"Authorization": f"Bearer {token}"})
+
+    assert response.status_code == 200
+    assert [hotel["hotel_id"] for hotel in response.json()["items"]] == ["hotel-one", "hotel-two"]
 
 
 def test_hotel_id_must_be_unique(client, mocked_db):
