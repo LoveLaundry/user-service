@@ -305,26 +305,30 @@ def login(payload: LoginPayload, repo: UserRepository = Depends(get_repository))
             detail="This account has been deactivated. Contact an administrator.",
         )
 
-    # A deployment created before the platform role existed has no platform
-    # administrator, so nobody could register the first laundry. Promote the
-    # owner account once, at login: the earliest ADMIN, and only while no
-    # platform administrator exists anywhere. Afterwards the flag is explicit.
-    if not user.get("platform_admin") and str(role).upper() == "ADMIN":
-        try:
-            from .database.main_db import users_collection
+    # Platform administrator is an explicit privilege. Do not auto-promote
+    # tenant ADMIN accounts; that breaks organisation boundaries.
 
-            if users_collection.count_documents({"platform_admin": True}) == 0:
-                first_admin = users_collection.find_one(
-                    {"role_id": "ADMIN"}, sort=[("created_at", 1), ("_id", 1)]
-                )
-                if first_admin and first_admin.get("auth_id") == user["auth_id"]:
-                    users_collection.update_one(
-                        {"_id": first_admin["_id"]}, {"$set": {"platform_admin": True}}
-                    )
-                    user = dict(user, platform_admin=True)
-        except Exception:
-            # Never block a sign-in because the promotion probe failed.
-            pass
+    entity_only_roles = {
+        "HOTEL_ADMIN", "HOTEL_MANAGER", "HOTEL_STAFF",
+        "SHOP_ADMIN", "SHOP_MANAGER", "SHOP_STAFF",
+    }
+    is_platform = bool(user.get("platform_admin")) or str(role).upper() == "PLATFORM_ADMIN"
+    laundry_claims = build_claims(user, payload.laundry_id)
+    hotel_claims = build_entity_claims(user, "hotels")
+    shop_claims = build_entity_claims(user, "shops")
+
+    # Workspace boundary: entity-only accounts (hotel/shop) must not sign into
+    # the laundry staff workspace unless they have an explicit ACTIVE laundry
+    # membership (multi-org assignment). This prevents cross-organisation login.
+    active_laundry_claims = [
+        e for e in (laundry_claims.get("laundries") or [])
+        if isinstance(e, dict) and str(e.get("status") or "").upper() == "ACTIVE"
+    ]
+    if not is_platform and role in entity_only_roles and not active_laundry_claims:
+        raise HTTPException(
+            status_code=403,
+            detail="This account belongs to a hotel/shop workspace. Use the appropriate hotel or shop application to sign in.",
+        )
 
     token_data = {
         "user_id": user["id"],
@@ -332,13 +336,12 @@ def login(payload: LoginPayload, repo: UserRepository = Depends(get_repository))
         "user_name": user["user_name"],
         "role": role,
         "status": user["status"],
-        "platform_admin": bool(user.get("platform_admin"))
-        or str(role).upper() == "PLATFORM_ADMIN",
+        "platform_admin": is_platform,
         # Tenant claims every resource service trusts. Built in one place so
         # login, bootstrap and switching cannot drift.
-        **build_claims(user, payload.laundry_id),
-        **build_entity_claims(user, "hotels"),
-        **build_entity_claims(user, "shops"),
+        **laundry_claims,
+        **hotel_claims,
+        **shop_claims,
     }
 
     user_response = {k: v for k, v in user.items() if k != "password"}

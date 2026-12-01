@@ -87,16 +87,55 @@ def stored_memberships(user: Dict[str, Any]) -> List[Dict[str, Any]]:
     return list(by_id.values())
 
 
+# Roles that belong exclusively to a hotel or shop organisation. These must
+# never receive a synthetic legacy laundry membership — that would let a
+# hotel-only user into the laundry workspace.
+ENTITY_ONLY_ROLES = {
+    "HOTEL_ADMIN",
+    "HOTEL_MANAGER",
+    "HOTEL_STAFF",
+    "SHOP_ADMIN",
+    "SHOP_MANAGER",
+    "SHOP_STAFF",
+}
+
+
 def effective_memberships(user: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Stored memberships, or the legacy single-tenant grant for old accounts."""
+    """Stored memberships, or the legacy single-tenant grant for old accounts.
+
+    The legacy grant exists only for pre-multi-tenancy laundry accounts that
+    have no stored laundry memberships and no hotel/shop memberships. It must
+    never be synthesised for entity-only roles or for accounts that already
+    belong to a hotel/shop organisation, otherwise organisation isolation is
+    broken.
+    """
     entries = stored_memberships(user)
     if entries:
         return entries
+
+    role = str((user or {}).get("role_id") or "").strip().upper()
+    if role in ENTITY_ONLY_ROLES:
+        return []
+
+    # If the account is explicitly attached to a hotel/shop organisation, do
+    # not guess a laundry membership for it.
+    hotels = user.get("hotels") if isinstance(user, dict) else None
+    shops = user.get("shops") if isinstance(user, dict) else None
+    if isinstance(hotels, list) and hotels:
+        return []
+    if isinstance(shops, list) and shops:
+        return []
+
+    # Platform administrators are not tenant members by default; they enter
+    # a tenant through audited support entry.
+    if bool((user or {}).get("platform_admin")) or role == "PLATFORM_ADMIN":
+        return []
+
     return [
         {
             "id": historical_laundry_id(),
             "name": DEFAULT_HISTORICAL_NAME,
-            "role": str(user.get("role_id") or "").strip().upper() or None,
+            "role": role or None,
             "status": ACTIVE,
         }
     ]
