@@ -138,14 +138,53 @@ def _mongo_target_for_field(field: str, known: set[str]) -> str | None:
     f = (field or "").strip()
     if not f:
         return None
-    if f in {"laundry_id", "tenant_id"}:
+
+    # Project + common explicit field names
+    if f in {"laundry_id", "tenant_id", "associated_laundry_id", "laundry_slug"}:
         for cand in ("laundries", "tenants", "tenant_registry"):
             if cand in known:
                 return cand
-    if f in {"user_id", "auth_id"}:
+    if f in {"user_id", "member_id"}:
+        for cand in ("users", "user", "memberships"):
+            if cand in known:
+                return cand
+    if f == "auth_id":
         for cand in ("users", "user"):
             if cand in known:
                 return cand
+    if f == "hotel_id":
+        for cand in ("hotels", "hotel"):
+            if cand in known:
+                return cand
+    if f == "shop_id":
+        for cand in ("shops", "shop"):
+            if cand in known:
+                return cand
+    if f == "hotel_code" and "hotels" in known:
+        return "hotels"
+    if f == "shop_code" and "shops" in known:
+        return "shops"
+    if f == "client_id":
+        for cand in ("client_accounts", "users"):
+            if cand in known:
+                return cand
+
+    aliases = {
+        "quotation_id": ("quotations", "quotation"),
+        "gatepass_id": ("gatepasses", "gatepass", "gate_passes"),
+        "delivery_id": ("deliveries", "delivery"),
+        "bill_id": ("bills", "bill"),
+        "order_id": ("orders", "order", "shop_bills", "bills"),
+        "entity_id": ("entities", "entity"),
+        "item_id": ("items", "item"),
+        "customer_id": ("customers", "customer"),
+        "employee_id": ("employees", "employee"),
+    }
+    if f in aliases:
+        for cand in aliases[f]:
+            if cand in known:
+                return cand
+
     if not f.endswith("_id") or f == "_id":
         return None
     base = f[:-3]
@@ -154,12 +193,29 @@ def _mongo_target_for_field(field: str, known: set[str]) -> str | None:
         candidates.append(base[:-1] + "ies")
     if base.endswith("s"):
         candidates.append(base + "es")
-    # common project spellings
     candidates.extend([base + "_records", base + "_collection"])
     for cand in candidates:
         if cand in known:
             return cand
     return None
+
+
+def _mongo_target_fields(field: str, target: str) -> list[str]:
+    """Best-known target key for conservative Mongo inferences."""
+    f = (field or "").strip()
+    if f in {"laundry_id", "tenant_id", "associated_laundry_id", "laundry_slug"} and target == "laundries":
+        return ["laundry_id"]
+    if f == "auth_id":
+        return ["auth_id"]
+    if f == "hotel_id" and target == "hotels":
+        return ["hotel_id"]
+    if f == "hotel_code" and target == "hotels":
+        return ["hotel_id"]
+    if f == "shop_id" and target == "shops":
+        return ["shop_id"]
+    if f == "shop_code" and target == "shops":
+        return ["shop_id"]
+    return ["_id"]
 
 
 def _collect_schema_with_relationships(insp) -> dict:
@@ -227,7 +283,7 @@ def _collect_schema_with_relationships(insp) -> dict:
                         "source_entity": name,
                         "source_fields": source_fields,
                         "target_entity": target,
-                        "target_fields": ["_id" if "_id" in known_str else "id"],
+                        "target_fields": _mongo_target_fields(source_fields[0], target),
                         "name": idx.get("name") or "inferred_fk",
                         "kind": "inferred",
                     })
@@ -247,7 +303,7 @@ def _collect_schema_with_relationships(insp) -> dict:
                     "source_entity": name,
                     "source_fields": [fname],
                     "target_entity": target,
-                    "target_fields": ["_id"],
+                    "target_fields": _mongo_target_fields(fname, target),
                     "name": f"{name}_{fname}_inferred",
                     "kind": "inferred",
                 })

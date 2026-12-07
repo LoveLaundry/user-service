@@ -34,3 +34,20 @@ def test_mongo_inferred_references():
     assert any(r["source_entity"] == "orders" and r["source_fields"] == ["user_id"] and r["target_entity"] == "users" and r["kind"] == "inferred" for r in rels)
     assert any(r["source_entity"] == "orders" and r["source_fields"] == ["laundry_id"] and r["target_entity"] == "laundries" for r in rels)
     assert any(r["source_entity"] == "orders" and r["source_fields"] == ["hotel_id"] and r["target_entity"] == "hotels" for r in rels)
+
+
+def test_project_mongo_reference_targets():
+    db = MongoClient()["rels_project"]
+    db.laundries.insert_one({"_id": "l1", "laundry_id": "a"})
+    db.hotels.insert_one({"_id": "h1", "hotel_id": "h", "associated_laundry_id": "a"})
+    db.shops.insert_one({"_id": "s1", "shop_id": "s"})
+    db.users.insert_one({"_id": "u1", "auth_id": "admin"})
+    db.client_accounts.insert_one({"_id": "c1", "laundry_id": "a", "hotel_id": "h", "auth_id": "admin"})
+    db.client_accounts.insert_one({"_id": "c2", "laundry_id": "a", "shop_id": "s", "auth_id": "admin"})
+    out = _collect_schema_with_relationships(MongoDatabaseInspector(db))
+    rels = [r for r in out["relationships"] if r["source_entity"] == "client_accounts" or r["source_entity"] == "hotels"]
+    assert any(r["source_entity"] == "hotels" and r["source_fields"] == ["associated_laundry_id"] and r["target_entity"] == "laundries" and r["target_fields"] == ["laundry_id"] for r in rels)
+    assert any(r["source_entity"] == "client_accounts" and r["source_fields"] == ["laundry_id"] and r["target_fields"] == ["laundry_id"] for r in rels)
+    assert any(r["source_entity"] == "client_accounts" and r["source_fields"] == ["hotel_id"] and r["target_entity"] == "hotels" and r["target_fields"] == ["hotel_id"] for r in rels)
+    assert any(r["source_entity"] == "client_accounts" and r["source_fields"] == ["shop_id"] and r["target_entity"] == "shops" and r["target_fields"] == ["shop_id"] for r in rels)
+    assert any(r["source_entity"] == "client_accounts" and r["source_fields"] == ["auth_id"] and r["target_entity"] == "users" and r["target_fields"] == ["auth_id"] for r in rels)
