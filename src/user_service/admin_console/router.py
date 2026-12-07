@@ -73,6 +73,26 @@ def list_connections(request: Request, current_user=Depends(require_admin_consol
 
 
 def _mongo_inspector():
+    """Return the configured read-only inspector (name kept for pilot compatibility)."""
+    db_type = (os.getenv("DB_TYPE") or "mongodb").strip().lower()
+    if db_type in {"postgres", "mysql", "postgresql"}:
+        try:
+            from ..database import engine
+            if engine is not None:
+                from .sql_inspector import SqlDatabaseInspector
+                return SqlDatabaseInspector(engine, id="postgres" if db_type == "postgres" else "mysql")
+        except Exception:
+            pass
+    if db_type == "prisma":
+        provider = (os.getenv("PRISMA_PROVIDER") or "postgresql").strip().lower()
+        try:
+            from sqlalchemy import create_engine
+            url = (os.getenv("DATABASE_URL") or "").strip()
+            if url and not url.startswith(("mongodb://", "mongodb+srv://")):
+                from .sql_inspector import SqlDatabaseInspector
+                return SqlDatabaseInspector(create_engine(url, pool_pre_ping=True), id=f"prisma-{provider}")
+        except Exception:
+            pass
     from ..database.main_db import _db
     from .mongo_inspector import MongoDatabaseInspector
     return MongoDatabaseInspector(_db, id="mongodb")
