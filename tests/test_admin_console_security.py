@@ -54,3 +54,39 @@ def test_check_rate_limit(monkeypatch):
     with pytest.raises(HTTPException) as e:
         check_rate_limit(req, {"user_id": "admin"})  # type: ignore[arg-type]
     assert e.value.status_code == 429
+
+
+def test_external_webhook_alert_is_minimal_and_redacted(monkeypatch):
+    monkeypatch.setenv("ADMIN_ALERT_WEBHOOK_URL", "https://hooks.example.invalid/SECRET_HOOK")
+    from user_service.admin_console.alerts import send_alert
+    import httpx
+    seen = {}
+    def fake_post(url, json=None, timeout=None):
+        seen["url"] = url
+        seen["json"] = json
+        return None
+    monkeypatch.setattr(httpx, "post", fake_post)
+    ok = send_alert({
+        "action": "admin.mfa_recovery_codes_expiry_warning",
+        "reveal_reason": "expiring_soon",
+        "route": "/platform-admin/mfa/status",
+        "database": "main",
+        "entity": "mfa",
+        "admin_id": "admin1",
+        "ip": "127.0.0.1",
+        "tenant_id": "laundry-secret-tenant",
+        "password": "PASSWORD_SHOULD_NOT_LEAK",
+        "recovery_code": "CODE_SHOULD_NOT_LEAK",
+        "filters": {"x": "y"},
+    })
+    assert ok is True
+    payload = seen["json"]
+    blob = repr(payload)
+    assert payload["text"].startswith("Platform admin alert")
+    assert payload["event"]["reveal_reason"] == "expiring_soon"
+    for forbidden in [
+        "PASSWORD_SHOULD_NOT_LEAK", "CODE_SHOULD_NOT_LEAK", "laundry-secret-tenant",
+        "admin1", "127.0.0.1", "SECRET_HOOK", "CODE_SHOULD_NOT_LEAK",
+    ]:
+        assert forbidden not in blob
+    assert seen["url"] == "https://hooks.example.invalid/SECRET_HOOK"  # passed to httpx, not logged/returned

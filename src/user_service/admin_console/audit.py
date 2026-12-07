@@ -91,6 +91,11 @@ def record(action: str, *, admin_id: str | None, ip: str | None, **fields: Any) 
         persist(entry)
     except Exception:
         pass
+    try:
+        from .alerts import send_alert
+        send_alert(entry)
+    except Exception:
+        pass
     return entry
 
 
