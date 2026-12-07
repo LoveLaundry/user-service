@@ -13,6 +13,7 @@ import json
 import os
 from typing import Any
 
+from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from fastapi.responses import StreamingResponse
@@ -558,3 +559,293 @@ def mfa_recover(request: Request, payload: MfaRecoverPayload, current_user=Depen
     clear_admin_recovery_codes(admin_id)  # revoke unused recovery codes; require re-provision
     _rec("admin.mfa_recover", request, current_user, write=True, reveal_reason="lost_device" if recovered_by_code else "out_of_band_token")
     return {"ok": True, "enrolled": False, "reenroll_required": True}
+
+
+# ── Tenants / sync / migrations (read-only pilot views) ─────────────────────
+
+def _safe_text(value: Any, max_len: int = 300) -> str | None:
+    if value is None:
+        return None
+    text = str(value)
+    # Redact connection strings + common credential patterns in error text.
+    import re
+    text = re.sub(r"(mongodb(?:\+srv)?|mysql|postgres(?:ql)?|prisma)://\S+", "[connection-string-redacted]", text, flags=re.I)
+    text = re.sub(r"(password|passwd|pwd|token|secret|api[_-]?key|key)=\S+", r"\1=[redacted]", text, flags=re.I)
+    text = re.sub(r"Bearer\s+\S+", "Bearer [redacted]", text, flags=re.I)
+    return text[:max_len]
+
+
+def _iso(value: Any) -> str | None:
+    if value is None:
+        return None
+    try:
+        if isinstance(value, datetime):
+            return value.isoformat()
+    except Exception:
+        pass
+    try:
+        from datetime import datetime as _dt
+        if isinstance(value, _dt):
+            return value.isoformat()
+    except Exception:
+        pass
+    return str(value)
+
+
+def _count(col, filt: dict | None = None) -> int:
+    try:
+        return int(col.count_documents(filt or {}))
+    except Exception:
+        return 0
+
+
+def _find(col, filt: dict | None = None, *, limit: int = 20, sort=None) -> list[dict]:
+    try:
+        cur = col.find(filt or {})
+        if sort:
+            cur = cur.sort(sort)
+        return list(cur.limit(limit))
+    except Exception:
+        return []
+
+
+def _tenant_per_entity_counts(max_entities: int = 50) -> tuple[list[dict], list[dict]]:
+    per_entity: list[dict] = []
+    per_tenant: dict[str, int] = {}
+    try:
+        insp = _mongo_inspector()
+        discovered = insp.list_entities()
+    except Exception:
+        discovered = []
+    tenant_owned = [e for e in discovered if e.get("tenant_owned") and e.get("name")]
+    for e in tenant_owned[:max_entities]:
+        name = str(e.get("name"))
+        try:
+            rows = insp.count_by_tenant(name)
+        except Exception:
+            rows = []
+        total = 0
+        for r in rows:
+            tid = str(r.get("tenant_id") or "").strip().lower()
+            if not tid:
+                continue
+            c = int(r.get("count") or 0)
+            total += c
+            per_tenant[tid] = per_tenant.get(tid, 0) + c
+        per_entity.append({"entity": name, "count": sum(int(r.get("count") or 0) for r in rows), "by_tenant_count": len(rows)})
+    return per_entity, [{"tenant_id": k, "count": v} for k, v in sorted(per_tenant.items())]
+
+
+@router.get("/tenants")
+def list_tenants(request: Request, current_user=Depends(require_admin_console)):
+    _enabled()
+    from ..database.main_db import _db
+    laundries = _db.get_collection("laundries")
+    rows = _find(laundries, {}, limit=500, sort=[("created_at", -1)])
+    per_entity, totals_by_tenant = _tenant_per_entity_counts()
+    totals = {t["tenant_id"]: t["count"] for t in totals_by_tenant}
+    tenants = []
+    for doc in rows:
+        tid = str(doc.get("laundry_id") or doc.get("tenant_id") or doc.get("_id") or "").strip().lower()
+        placement = doc.get("placement") or {}
+        provisioning = doc.get("provisioning") or {}
+        migration_version = (
+            doc.get("migration_version")
+            or placement.get("migration_version")
+            or provisioning.get("migration_version")
+            or "not tracked"
+        )
+        primary_engine = (
+            placement.get("primary_engine")
+            or doc.get("primary_engine")
+            or doc.get("db_engine")
+            or os.getenv("DB_TYPE")
+            or "mongodb"
+        )
+        secondary = placement.get("secondary_engines") or doc.get("secondary_engines") or []
+        secondary_safe = []
+        if isinstance(secondary, list):
+            for item in secondary[:20]:
+                if isinstance(item, dict):
+                    secondary_safe.append({k: item.get(k) for k in ("engine", "role", "status") if item.get(k) is not None})
+                else:
+                    secondary_safe.append({"engine": str(item)})
+        tenants.append({
+            "tenant_id": tid,
+            "laundry_id": tid,
+            "name": doc.get("name"),
+            "status": doc.get("status") or "unknown",
+            "created_at": _iso(doc.get("created_at")),
+            "updated_at": _iso(doc.get("updated_at")),
+            "placement": {
+                "primary_engine": str(primary_engine).lower(),
+                "secondary_engines": secondary_safe,
+                "isolation_tier": placement.get("isolation_tier") or doc.get("isolation_tier") or ("database" if os.getenv("TENANCY_MODE") == "database_per_tenant" else "row"),
+                "status": placement.get("status") or provisioning.get("status") or "not_provisioned",
+                # raw URLs/credentials intentionally omitted
+            },
+            "migration_version": str(migration_version),
+            "per_entity_counts_total": totals.get(tid, 0),
+            "provisioning": {"status": provisioning.get("status") or "not tracked"},
+        })
+    _rec("admin.list_tenants", request, current_user, row_counts={"returned": len(tenants), "per_entity": len(per_entity)})
+    return {
+        "items": tenants,
+        "per_entity": per_entity,
+        "per_tenant": totals_by_tenant,
+        "tenancy_mode": os.getenv("TENANCY_MODE", "shared"),
+        "db_routing": os.getenv("DB_ROUTING", "global"),
+        "note": "Read-only registry/placement; raw URLs and credentials are never returned.",
+    }
+
+
+@router.get("/sync")
+def sync_status(request: Request, current_user=Depends(require_admin_console)):
+    _enabled()
+    from ..database.main_db import _db
+    queue = _db.get_collection("sync_queue")
+    status = _db.get_collection("sync_status")
+    logs = _db.get_collection("sync_logs")
+    outbox = _db.get_collection("platform_admin_outbox")
+
+    pending = _count(queue, {"status": "PENDING"})
+    failed = _count(queue, {"status": "FAILED"})
+    in_progress = _count(queue, {"status": {"$in": ["IN_PROGRESS", "PROCESSING", "RUNNING"]}})
+    retrying = _count(queue, {"status": "RETRYING"})
+    dead_letter = _count(queue, {"status": {"$in": ["DEAD_LETTER", "DLQ"]}})
+    outbox_pending = _count(outbox, {"status": {"$in": ["PENDING", "FAILED"]}}) + _count(outbox, {"processed": False})
+
+    failed_docs = _find(queue, {"status": {"$in": ["FAILED", "DEAD_LETTER"]}}, limit=20, sort=[("updated_at", -1)])
+    failed_events = [
+        {
+            "entity": d.get("entity") or d.get("entity_type"),
+            "entity_id": str(d.get("record_id") or d.get("entity_id") or ""),
+            "tenant_id": d.get("laundry_id") or d.get("tenant_id"),
+            "op": d.get("operation") or d.get("op"),
+            "version": d.get("version"),
+            "attempts": int(d.get("attempts") or 0),
+            "status": d.get("status"),
+            "next_attempt_at": _iso(d.get("next_attempt_at")),
+            "error_summary": _safe_text(d.get("last_error") or d.get("error"), 240),
+        }
+        for d in failed_docs
+    ]
+
+    pending_docs = _find(queue, {"status": {"$in": ["PENDING", "FAILED", "RETRYING", "IN_PROGRESS"]}}, limit=1, sort=[("created_at", 1)])
+    oldest_age_seconds = None
+    if pending_docs:
+        created = pending_docs[0].get("created_at")
+        try:
+            if isinstance(created, datetime):
+                c = created if created.tzinfo else created.replace(tzinfo=timezone.utc)
+                oldest_age_seconds = max(0.0, (datetime.now(timezone.utc) - c).total_seconds())
+        except Exception:
+            oldest_age_seconds = None
+
+    mismatch_docs = _find(logs, {"mismatch": True}, limit=20, sort=[("started_at", -1)])
+    shadow_mismatches = [
+        {
+            "entity": d.get("entity"),
+            "entity_id": str(d.get("record_id") or d.get("entity_id") or ""),
+            "tenant_id": d.get("laundry_id") or d.get("tenant_id"),
+            "reason": _safe_text(d.get("mismatch_reason") or d.get("reason") or d.get("error"), 240),
+            "ts": _iso(d.get("started_at") or d.get("ts") or d.get("checked_at")),
+        }
+        for d in mismatch_docs
+    ]
+
+    status_counts = {}
+    for d in _find(status, {}, limit=500):
+        key = str(d.get("status") or "unknown")
+        status_counts[key] = status_counts.get(key, 0) + 1
+
+    targets = [t.strip() for t in (os.getenv("DB_TARGETS") or "").split(",") if t.strip()]
+    result = {
+        "mode": os.getenv("DB_SYNC_MODE", "async_outbox"),
+        "sync_enabled": (os.getenv("SYNC_ENABLED", "true").lower() in {"1", "true", "yes"}),
+        "multi_db": len(targets) > 1,
+        "targets": targets,
+        "primary": os.getenv("DB_PRIMARY") or os.getenv("DB_TYPE") or "mongodb",
+        "outbox": {
+            "pending": pending,
+            "failed": failed,
+            "in_progress": in_progress,
+            "retrying": retrying,
+            "dead_letter": dead_letter,
+            "other_outbox_pending": outbox_pending,
+            "oldest_pending_age_seconds": oldest_age_seconds,
+        },
+        "lag_seconds": oldest_age_seconds,
+        "queue_depth": pending + failed + in_progress + retrying + outbox_pending,
+        "failed_events": failed_events,
+        "status_counts": status_counts,
+        "shadow_read_mismatches": shadow_mismatches,
+        "shadow_reads": {"enabled": False, "note": "no shadow-read sampling in pilot"},
+        "last_shadow_read_mismatches": shadow_mismatches,
+        "note": "Existing user-service sync_queue/status/logs; full multi-DB outbox/shadow reads not configured." if not targets else "Multi-DB env configured; verify worker cursors separately.",
+    }
+    _rec("admin.list_sync", request, current_user, row_counts={"failed_events": len(failed_events), "mismatches": len(shadow_mismatches), "queue_depth": result["queue_depth"]})
+    return result
+
+
+@router.get("/migrations")
+def list_migrations(request: Request, current_user=Depends(require_admin_console)):
+    _enabled()
+    from ..database.main_db import _db
+    known = set(_db.list_collection_names())
+    migration_collections = [
+        "migrations", "schema_migrations", "_prisma_migrations", "schema_versions",
+        "migration_versions", "migration_version", "alembic_version", "database_migrations",
+    ]
+    per_database: list[dict] = []
+    for name in migration_collections:
+        if name not in known:
+            continue
+        col = _db.get_collection(name)
+        total = _count(col)
+        latest = _find(col, {}, limit=1, sort=[("applied_at", -1)])
+        if not latest:
+            latest = _find(col, {}, limit=1, sort=[("finished_at", -1)])
+        if not latest:
+            latest = _find(col, {}, limit=1, sort=[("started_at", -1)])
+        doc = latest[0] if latest else {}
+        version = (
+            doc.get("version")
+            or doc.get("version_num")
+            or doc.get("migration_name")
+            or doc.get("name")
+            or doc.get("id")
+            or ("not tracked" if not total else "applied")
+        )
+        per_database.append({
+            "database": os.getenv("DB_TYPE") or "mongodb",
+            "database_id": "main",
+            "source": name,
+            "version": str(version),
+            "applied_count": total,
+            "applied_at": _iso(doc.get("applied_at") or doc.get("finished_at") or doc.get("started_at")),
+        })
+    if not per_database:
+        per_database.append({
+            "database": os.getenv("DB_TYPE") or "mongodb",
+            "database_id": "main",
+            "source": None,
+            "version": "not tracked",
+            "applied_count": 0,
+            "applied_at": None,
+        })
+
+    per_tenant = []
+    laundries = _find(_db.get_collection("laundries"), {}, limit=500)
+    for doc in laundries:
+        tid = str(doc.get("laundry_id") or doc.get("tenant_id") or doc.get("_id") or "").strip().lower()
+        placement = doc.get("placement") or {}
+        provisioning = doc.get("provisioning") or {}
+        per_tenant.append({
+            "tenant_id": tid,
+            "migration_version": str(doc.get("migration_version") or placement.get("migration_version") or provisioning.get("migration_version") or "not tracked"),
+            "status": placement.get("status") or provisioning.get("status") or "not tracked",
+        })
+
+    _rec("admin.list_migrations", request, current_user, row_counts={"databases": len(per_database), "tenants": len(per_tenant)})
+    return {"per_database": per_database, "per_tenant": per_tenant, "items": per_database}
