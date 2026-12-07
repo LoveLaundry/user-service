@@ -6,6 +6,16 @@ import bcrypt
 from bson import ObjectId
 
 from .repository import UserRepository
+from .base_tenant_repository import BaseTenantRepository
+from .tenancy_context import tenant_context
+
+def _audit_change(action: str, entity: str, entity_id: str | None, tenant_id: str | None, meta: dict | None = None):
+    try:
+        from .admin_console.audit import record
+        ctx = tenant_context.current()
+        record(action, admin_id=(ctx.actor_id if ctx else None), ip=None, entity=entity, entity_id=entity_id, tenant_id=tenant_id, meta=meta or {})
+    except Exception:
+        pass
 from .crypto_helper import encrypt_dict, decrypt_dict, get_search_token
 from .database.main_db import users_collection
 from .repositories.main_repository import bump_version, enqueue_delete, enqueue_sync
@@ -15,7 +25,7 @@ USERS_COLLECTION = "users"
 SENSITIVE_FIELDS = ["mobile_number", "email", "bio_data", "user_dp"]
 
 
-class MongoDBUserRepository(UserRepository):
+class MongoDBUserRepository(BaseTenantRepository, UserRepository):
     def __init__(self):
         self.collection = users_collection
 
@@ -39,8 +49,27 @@ class MongoDBUserRepository(UserRepository):
         del doc["_id"]
         return doc
 
+    def _ctx_tenant(self):
+        ctx = tenant_context.current()
+        if ctx and (ctx.tenant_id or "").strip():
+            return ctx.tenant_id.strip().lower()
+        return None
+
+    def _tenant_filter(self, base: Dict[str, Any] | None = None) -> Dict[str, Any]:
+        filt = dict(base or {})
+        tid = self._ctx_tenant()
+        if tid:
+            # fail closed: when context exists, force tenant
+            if "laundry_id" in filt and str(filt["laundry_id"]).strip().lower() != tid:
+                from fastapi import HTTPException
+                raise HTTPException(status_code=404, detail="Resource not found")
+            filt["laundry_id"] = tid
+        return filt
+
     def get_all(self) -> List[Dict[str, Any]]:
-        documents = self.collection.find().sort("created_at", -1)
+        # Tenant-scoped when context exists; platform/global context returns all.
+        filt = self._tenant_filter({}) if self._ctx_tenant() else {}
+        documents = self.collection.find(filt).sort("created_at", -1)
         results = []
         for doc in documents:
             try:
@@ -52,7 +81,8 @@ class MongoDBUserRepository(UserRepository):
 
     def get_by_id(self, user_id: str) -> Optional[Dict[str, Any]]:
         try:
-            doc = self.collection.find_one({"_id": ObjectId(user_id)})
+            filt = self._tenant_filter({"_id": ObjectId(user_id)}) if self._ctx_tenant() else {"_id": ObjectId(user_id)}
+            doc = self.collection.find_one(filt)
             if not doc:
                 return None
             serialized = self._serialize_document(doc)
@@ -125,6 +155,16 @@ class MongoDBUserRepository(UserRepository):
         # Tenant slug decides which database this account belongs to; it is
         # set once at creation and never editable through the API.
         document["tenant"] = (user_data.get("tenant") or "").strip().lower() or None
+        # Phase 2/4: stamp laundry_id from trusted tenant context when present.
+        ctx_tid = self._ctx_tenant()
+        if ctx_tid:
+            requested = (user_data.get("laundry_id") or user_data.get("tenant") or "").strip().lower() or None
+            if requested and requested != ctx_tid:
+                from fastapi import HTTPException
+                raise HTTPException(status_code=404, detail="Resource not found")
+            document["laundry_id"] = ctx_tid
+        elif user_data.get("laundry_id"):
+            document["laundry_id"] = str(user_data.get("laundry_id")).strip().lower()
 
         encrypted_document = encrypt_dict(document, SENSITIVE_FIELDS)
 
@@ -136,6 +176,7 @@ class MongoDBUserRepository(UserRepository):
         enqueue_sync("user", result.inserted_id, new_version)
 
         serialized = self._serialize_document(encrypted_document)
+        _audit_change("user.create", "user", str(result.inserted_id), document.get("laundry_id") or document.get("tenant"))
         return attach_verification_to("user", result.inserted_id, serialized)
 
     def update(
@@ -149,7 +190,8 @@ class MongoDBUserRepository(UserRepository):
                 raw_password.encode("utf-8"), bcrypt.gensalt()
             ).decode("utf-8")
 
-        original = self.collection.find_one({"_id": ObjectId(user_id)})
+        lookup = self._tenant_filter({"_id": ObjectId(user_id)}) if self._ctx_tenant() else {"_id": ObjectId(user_id)}
+        original = self.collection.find_one(lookup)
         if not original:
             return None
 
@@ -164,8 +206,9 @@ class MongoDBUserRepository(UserRepository):
 
         encrypted_new = encrypt_dict(decrypted_original, SENSITIVE_FIELDS)
 
+        owned = self._tenant_filter({"_id": ObjectId(user_id)}) if self._ctx_tenant() else {"_id": ObjectId(user_id)}
         result = self.collection.find_one_and_update(
-            {"_id": ObjectId(user_id)},
+            owned,
             {"$set": encrypted_new},
             return_document=True,
         )
@@ -178,6 +221,7 @@ class MongoDBUserRepository(UserRepository):
         enqueue_sync("user", ObjectId(user_id), new_version)
 
         serialized = self._serialize_document(result)
+        _audit_change("user.update", "user", str(user_id), self._ctx_tenant(), {"fields": list(update_data.keys())})
         return attach_verification_to("user", ObjectId(user_id), serialized)
 
     def decrypt_document_full(self, doc: dict) -> dict:
@@ -191,8 +235,9 @@ class MongoDBUserRepository(UserRepository):
             hashed_password = bcrypt.hashpw(
                 password.encode("utf-8"), bcrypt.gensalt()
             ).decode("utf-8")
+            owned = self._tenant_filter({"_id": ObjectId(user_id)}) if self._ctx_tenant() else {"_id": ObjectId(user_id)}
             result = self.collection.update_one(
-                {"_id": ObjectId(user_id)},
+                owned,
                 {
                     "$set": {
                         "password": hashed_password,
@@ -203,14 +248,16 @@ class MongoDBUserRepository(UserRepository):
             if result.modified_count > 0:
                 new_version = bump_version("user", ObjectId(user_id))
                 enqueue_sync("user", ObjectId(user_id), new_version)
+                _audit_change("user.password_update", "user", str(user_id), self._ctx_tenant())
             return result.modified_count > 0
         except Exception:
             return False
 
     def update_status(self, user_id: str, status: str) -> bool:
         try:
+            owned = self._tenant_filter({"_id": ObjectId(user_id)}) if self._ctx_tenant() else {"_id": ObjectId(user_id)}
             result = self.collection.update_one(
-                {"_id": ObjectId(user_id)},
+                owned,
                 {
                     "$set": {
                         "status": status,
@@ -221,6 +268,7 @@ class MongoDBUserRepository(UserRepository):
             if result.modified_count > 0:
                 new_version = bump_version("user", ObjectId(user_id))
                 enqueue_sync("user", ObjectId(user_id), new_version)
+                _audit_change("user.status_update", "user", str(user_id), self._ctx_tenant(), {"status": status})
             return result.modified_count > 0
         except Exception:
             return False
@@ -234,10 +282,12 @@ class MongoDBUserRepository(UserRepository):
                 new_version = bump_version("user", oid)
             except KeyError:
                 return False
-            result = self.collection.delete_one({"_id": oid})
+            owned = self._tenant_filter({"_id": oid}) if self._ctx_tenant() else {"_id": oid}
+            result = self.collection.delete_one(owned)
             if result.deleted_count == 0:
                 return False
             enqueue_delete("user", oid, new_version)
+            _audit_change("user.delete", "user", str(user_id), self._ctx_tenant())
             return True
         except Exception:
             return False
@@ -253,7 +303,8 @@ class MongoDBUserRepository(UserRepository):
         return self.collection.count_documents({"employee_id": employee_id}, limit=1) > 0
 
     def count(self) -> int:
-        return self.collection.count_documents({})
+        filt = self._tenant_filter({}) if self._ctx_tenant() else {}
+        return self.collection.count_documents(filt)
 
     def close(self):
         pass

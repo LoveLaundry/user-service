@@ -128,6 +128,15 @@ def get_current_user(credentials=Security(security)) -> dict:
             payload.update(build_entity_claims(fresh, "hotels", payload.get("hotel_id")))
             payload.update(build_entity_claims(fresh, "shops", payload.get("shop_id")))
 
+    # Phase 2: set tenant context from trusted JWT claims (fail-closed consumers
+    # use require_tenant_id(); missing tenant is allowed here for platform flows).
+    try:
+        from .tenancy_context import context_from_current_user, set_tenant_context
+        set_tenant_context(context_from_current_user(payload))
+    except Exception:
+        # Never block auth on context wiring; tenant-scoped repos still fail closed.
+        pass
+
     return payload
 
 

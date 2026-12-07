@@ -1,8 +1,19 @@
+"""User repository port (legacy-stable interface).
+
+Phase 1: services/controllers depend on this interface (port). Concrete
+DB/ORM access lives in adapters (mongodb_repository/postgresql_repository).
+
+Target generic ports live in `user_service.ports.repository` and will be
+adopted as adapters are migrated in later phases.
+"""
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
-from typing import List, Optional, Dict, Any
+from typing import Any, Dict, List, Optional
 
 
 class UserRepository(ABC):
+    """User port used by user-service today (signature-stable)."""
 
     @abstractmethod
     def get_all(self) -> List[Dict[str, Any]]:

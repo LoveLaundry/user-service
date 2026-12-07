@@ -1,0 +1,36 @@
+generator client {
+  provider = "prisma-client-py"
+  interface = "sync"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String    @id // ULID app-generated
+  laundry_id   String
+  user_name    String
+  bio_data     String?   @db.Text
+  user_dp      String?   @db.Text
+  mobile_number String?
+  email        String?
+  role_id      String
+  employee_id  String?
+  auth_id      String
+  password     String    @db.Text
+  status       String    @default("unset")
+  permissions  String?   @db.Text
+  version      Int       @default(1)
+  created_at   DateTime  @default(now())
+  updated_at   DateTime  @updatedAt
+  deleted_at   DateTime?
+
+  @@unique([laundry_id, auth_id], name: "ux_users_tenant_auth_id")
+  @@unique([laundry_id, email], name: "ux_users_tenant_email")
+  @@unique([laundry_id, employee_id], name: "ux_users_tenant_employee_id")
+  @@index([laundry_id, created_at], name: "ix_users_tenant_created_at")
+  @@index([laundry_id, status], name: "ix_users_tenant_status")
+  @@map("users")
+}

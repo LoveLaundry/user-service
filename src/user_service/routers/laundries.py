@@ -234,6 +234,19 @@ def create_laundry(payload: LaundryCreate, admin: dict = Depends(require_platfor
     result = laundries_collection.insert_one(document)
     document["_id"] = result.inserted_id
 
+    # Provision tenant database/placement (database_per_tenant). Best-effort:
+    # registry row is source of truth; provisioning is idempotent and can be retried.
+    try:
+        from ..control_plane import provision_tenant_db, TenantRegistry, TenantPlacement
+        from ..db_config import load_db_config
+        cfg = load_db_config()
+        prov = provision_tenant_db(slug, cfg.db_type)
+        document["provisioning"] = prov
+        laundries_collection.update_one({"_id": result.inserted_id}, {"$set": {"provisioning": prov, "updated_at": now}})
+    except Exception:
+        # Do not block laundry registration on provisioning failures; ops can retry.
+        document["provisioning"] = {"status": "pending"}
+
     # The creator gets an ACTIVE membership, otherwise they could register a
     # laundry they are unable to enter or hand over.
     if admin.get("user_id"):

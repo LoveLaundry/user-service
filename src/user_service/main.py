@@ -159,6 +159,18 @@ if SENTRY_DSN:
 
 app = FastAPI(title="User Service", version="1.0.0")
 
+
+@app.middleware("http")
+async def _tenant_context_middleware(request, call_next):
+    # Ensure tenant context never leaks across requests (contextvars are task-local,
+    # but we reset defensively). Context is set by get_current_user() from JWT claims.
+    from .tenancy_context import reset_tenant_context, set_tenant_context
+    token = set_tenant_context(None)
+    try:
+        return await call_next(request)
+    finally:
+        reset_tenant_context(token)
+
 apply_security(app, rate_limit=300)
 
 
@@ -173,6 +185,14 @@ from .routers.laundries import router as laundries_router  # noqa: E402
 from .routers.hotels import router as hotels_router  # noqa: E402
 from .routers.shops import router as shops_router  # noqa: E402
 app.include_router(laundries_router)
+
+# Platform admin console (Phase 9) - disabled unless ADMIN_CONSOLE_ENABLED=true
+try:
+    from .admin_console.router import router as admin_console_router
+    app.include_router(admin_console_router)
+except Exception:
+    # Console is optional; never block core service startup.
+    pass
 app.include_router(hotels_router)
 app.include_router(shops_router)
 app.include_router(admin_database_router)

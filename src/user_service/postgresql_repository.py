@@ -5,6 +5,8 @@ from sqlalchemy.orm import Session
 
 from .models import User
 from .repository import UserRepository
+from .base_tenant_repository import BaseTenantRepository
+from .tenancy_context import tenant_context
 
 
 def _hash_password(raw_password: str) -> str:
@@ -14,9 +16,22 @@ def _hash_password(raw_password: str) -> str:
     return bcrypt.hashpw(raw_password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
 
-class PostgreSQLUserRepository(UserRepository):
+class PostgreSQLUserRepository(BaseTenantRepository, UserRepository):
     def __init__(self, db: Session):
         self.db = db
+
+    def _ctx_tenant(self):
+        ctx = tenant_context.current()
+        if ctx and (ctx.tenant_id or "").strip():
+            return ctx.tenant_id.strip().lower()
+        return None
+
+    def _q(self, allow_global: bool = False):
+        q = self.db.query(User)
+        tid = self._ctx_tenant()
+        if tid and hasattr(User, "laundry_id"):
+            q = q.filter(getattr(User, "laundry_id") == tid)
+        return q
 
     def _model_to_dict(self, user: User) -> Dict[str, Any]:
         return {
@@ -37,11 +52,11 @@ class PostgreSQLUserRepository(UserRepository):
         }
 
     def get_all(self) -> List[Dict[str, Any]]:
-        users = self.db.query(User).order_by(User.created_at.desc()).all()
+        users = self._q().order_by(User.created_at.desc()).all()
         return [self._model_to_dict(user) for user in users]
 
     def get_by_id(self, user_id: int) -> Optional[Dict[str, Any]]:
-        user = self.db.query(User).filter(User.id == user_id).first()
+        user = self._q().filter(User.id == user_id).first()
         return self._model_to_dict(user) if user else None
 
     def get_by_auth_id(self, auth_id: str) -> Optional[Dict[str, Any]]:
@@ -74,6 +89,9 @@ class PostgreSQLUserRepository(UserRepository):
             status=user_data.get("status", "unset"),
             permissions=user_data.get("permissions"),
         )
+        tid = self._ctx_tenant()
+        if tid and hasattr(user, "laundry_id"):
+            setattr(user, "laundry_id", tid)
 
         self.db.add(user)
         self.db.commit()
@@ -82,7 +100,7 @@ class PostgreSQLUserRepository(UserRepository):
         return self._model_to_dict(user)
 
     def update(self, user_id: int, update_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        user = self.db.query(User).filter(User.id == user_id).first()
+        user = self._q().filter(User.id == user_id).first()
 
         if not user:
             return None
@@ -102,7 +120,7 @@ class PostgreSQLUserRepository(UserRepository):
         return self._model_to_dict(user)
 
     def update_password(self, user_id: int, password: str) -> bool:
-        user = self.db.query(User).filter(User.id == user_id).first()
+        user = self._q().filter(User.id == user_id).first()
 
         if not user:
             return False
@@ -113,7 +131,7 @@ class PostgreSQLUserRepository(UserRepository):
         return True
 
     def update_status(self, user_id: int, status: str) -> bool:
-        user = self.db.query(User).filter(User.id == user_id).first()
+        user = self._q().filter(User.id == user_id).first()
 
         if not user:
             return False
@@ -124,7 +142,7 @@ class PostgreSQLUserRepository(UserRepository):
         return True
 
     def delete(self, user_id: int) -> bool:
-        user = self.db.query(User).filter(User.id == user_id).first()
+        user = self._q().filter(User.id == user_id).first()
 
         if not user:
             return False
@@ -144,4 +162,4 @@ class PostgreSQLUserRepository(UserRepository):
         return self.db.query(User).filter(User.employee_id == employee_id).first() is not None
 
     def count(self) -> int:
-        return self.db.query(User).count()
+        return self._q().count()
