@@ -150,6 +150,7 @@ class SqlDatabaseInspector(DatabaseInspector):
             raise HTTPException(status_code=404, detail="Entity not found")
         cols = self._cols(name)
         indexes = []
+        foreign_keys = []
         try:
             insp = inspect(self.engine)
             for idx in insp.get_indexes(name):
@@ -161,14 +162,30 @@ class SqlDatabaseInspector(DatabaseInspector):
             for pk in (insp.get_pk_constraint(name) or {}).get("constrained_columns") or []:
                 indexes.append({"name": "PRIMARY", "keys": [(pk, 1)], "unique": True})
             for fk in insp.get_foreign_keys(name) or []:
-                indexes.append({"name": fk.get("name") or "foreign_key", "keys": [(k, 1) for k in (fk.get("constrained_columns") or [])], "unique": False, "foreign_key": True})
+                source_fields = list(fk.get("constrained_columns") or [])
+                target_fields = list(fk.get("referred_columns") or ["id"])
+                target = fk.get("referred_table")
+                fk_name = fk.get("name") or "foreign_key"
+                indexes.append({"name": fk_name, "keys": [(k, 1) for k in source_fields], "unique": False, "foreign_key": True})
+                if target:
+                    foreign_keys.append({
+                        "name": fk_name,
+                        "source_fields": source_fields,
+                        "target_entity": str(target),
+                        "target_fields": target_fields,
+                        "on_delete": (fk.get("options") or {}).get("ondelete") or (fk.get("options") or {}).get("on_delete"),
+                        "on_update": (fk.get("options") or {}).get("onupdate") or (fk.get("options") or {}).get("on_update"),
+                    })
         except Exception:
             indexes = []
+            foreign_keys = []
         return {
             "name": name,
             "fields": cols,
             "nullability": {c["name"]: c["nullability"] for c in cols},
             "indexes": indexes,
+            "foreign_keys": foreign_keys,
+            "constraints": [{"type": "foreign_key", **fk} for fk in foreign_keys],
             "tenant_owned": any(c["name"] in {"laundry_id", "tenant_id"} for c in cols),
             "control_plane": name in CONTROL_PLANE,
         }

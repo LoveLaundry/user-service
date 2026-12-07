@@ -129,6 +129,148 @@ def _mongo_inspector():
     return MongoDatabaseInspector(_db, id="mongodb")
 
 
+def _relationship_name(value: str | None) -> str | None:
+    return value
+
+
+def _mongo_target_for_field(field: str, known: set[str]) -> str | None:
+    """Conservative Mongo reference inference. Never returns a query instruction."""
+    f = (field or "").strip()
+    if not f:
+        return None
+    if f in {"laundry_id", "tenant_id"}:
+        for cand in ("laundries", "tenants", "tenant_registry"):
+            if cand in known:
+                return cand
+    if f in {"user_id", "auth_id"}:
+        for cand in ("users", "user"):
+            if cand in known:
+                return cand
+    if not f.endswith("_id") or f == "_id":
+        return None
+    base = f[:-3]
+    candidates = [base, base + "s", base + "es"]
+    if base.endswith("y"):
+        candidates.append(base[:-1] + "ies")
+    if base.endswith("s"):
+        candidates.append(base + "es")
+    # common project spellings
+    candidates.extend([base + "_records", base + "_collection"])
+    for cand in candidates:
+        if cand in known:
+            return cand
+    return None
+
+
+def _collect_schema_with_relationships(insp) -> dict:
+    entity_summaries = insp.list_entities()
+    known = {e.get("name") for e in entity_summaries if e.get("name")}
+    known_str = {str(x) for x in known if x}
+    entities: list[dict] = []
+    relationships: list[dict] = []
+
+    for summary in entity_summaries:
+        name = summary.get("name")
+        if not name:
+            continue
+        name = str(name)
+        desc = insp.describe_entity(name)
+        fields = desc.get("fields") or []
+        # normalize safe metadata only; no values
+        norm_fields = []
+        for f in fields:
+            fname = str(f.get("name") or "")
+            norm_fields.append({
+                "name": fname,
+                "type": str(f.get("type") or "unknown"),
+                "nullability": bool(f.get("nullability", True)),
+                "sensitive": bool(f.get("sensitive") or fname.lower().find("password") >= 0 or fname.lower().find("token") >= 0 or fname.lower().find("secret") >= 0 or fname.lower().find("key") >= 0),
+                "primary_key": bool(f.get("primary_key")) or fname in {"_id", "id"},
+            })
+        entities.append({
+            **summary,
+            "name": name,
+            "fields": norm_fields,
+            "indexes": desc.get("indexes") or [],
+            "constraints": desc.get("constraints") or [],
+            "tenant_owned": bool(desc.get("tenant_owned") or summary.get("tenant_owned")),
+            "control_plane": bool(desc.get("control_plane") or summary.get("control_plane")),
+        })
+
+        # Declared SQL foreign keys from inspector
+        for fk in (desc.get("foreign_keys") or []):
+            target = fk.get("target_entity") or fk.get("referred_table") or fk.get("target")
+            source_fields = fk.get("source_fields") or fk.get("constrained_columns") or []
+            target_fields = fk.get("target_fields") or fk.get("referred_columns") or ["id"]
+            if target:
+                relationships.append({
+                    "source_entity": name,
+                    "source_fields": source_fields,
+                    "target_entity": str(target),
+                    "target_fields": target_fields,
+                    "name": fk.get("name") or f"{name}_{'_'.join(source_fields)}_fk",
+                    "kind": "foreign_key",
+                })
+
+        # Existing inspector-emitted FK indexes (fallback), only if no explicit FK.
+        if not (desc.get("foreign_keys") or []):
+            for idx in (desc.get("indexes") or []):
+                if not idx.get("foreign_key"):
+                    continue
+                keys = idx.get("keys") or []
+                source_fields = [k[0] for k in keys if isinstance(k, (list, tuple)) and k]
+                if not source_fields:
+                    continue
+                target = _mongo_target_for_field(source_fields[0], known_str)
+                if target:
+                    relationships.append({
+                        "source_entity": name,
+                        "source_fields": source_fields,
+                        "target_entity": target,
+                        "target_fields": ["_id" if "_id" in known_str else "id"],
+                        "name": idx.get("name") or "inferred_fk",
+                        "kind": "inferred",
+                    })
+
+        # Conservative field-name inference for Mongo/source docs. Skip control fields.
+        is_mongo = type(insp).__name__ == "MongoDatabaseInspector"
+        if is_mongo:
+            declared_sources = {(r["source_entity"], tuple(r.get("source_fields") or [])) for r in relationships if r.get("source_entity") == name}
+            for f in norm_fields:
+                fname = f["name"]
+                target = _mongo_target_for_field(fname, known_str)
+                if not target or target == name:
+                    continue
+                if (name, (fname,)) in declared_sources:
+                    continue
+                relationships.append({
+                    "source_entity": name,
+                    "source_fields": [fname],
+                    "target_entity": target,
+                    "target_fields": ["_id"],
+                    "name": f"{name}_{fname}_inferred",
+                    "kind": "inferred",
+                })
+
+    return {"entities": entities, "relationships": relationships}
+
+
+@router.get("/databases/{db_id}/relationships")
+def list_relationships(db_id: str, request: Request, current_user=Depends(require_admin_console)):
+    _enabled()
+    insp = _mongo_inspector()
+    out = _collect_schema_with_relationships(insp)
+    _rec(
+        "admin.list_relationships",
+        request,
+        current_user,
+        db_id=db_id,
+        database=db_id,
+        row_counts={"entities": len(out["entities"]), "relationships": len(out["relationships"])},
+    )
+    return out
+
+
 @router.get("/databases/{db_id}/entities")
 def list_entities(db_id: str, request: Request, current_user=Depends(require_admin_console)):
     _enabled()
