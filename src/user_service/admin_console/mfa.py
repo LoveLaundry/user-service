@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import os
+import time
 from typing import Any
 
 from .security import verify_totp
@@ -81,7 +83,19 @@ def _hash_recovery_code(code: str) -> str:
 def provision_admin_recovery_codes(admin_id: str, codes: list[str]) -> None:
     """Store hashed one-time recovery codes. Codes are never returned by HTTP APIs."""
     hashed = [_hash_recovery_code(c) for c in codes if (c or "").strip()]
-    _recovery_col().update_one({"_id": admin_id}, {"$set": {"_id": admin_id, "codes": hashed}}, upsert=True)
+    created_at = time.time()
+    try:
+        ttl_days = float(os.getenv("ADMIN_RECOVERY_CODE_TTL_DAYS", "30"))
+    except ValueError:
+        ttl_days = 30.0
+    if ttl_days <= 0:
+        ttl_days = 30.0
+    expires_at = created_at + ttl_days * 86400
+    _recovery_col().update_one(
+        {"_id": admin_id},
+        {"$set": {"_id": admin_id, "codes": hashed, "created_at": created_at, "expires_at": expires_at}},
+        upsert=True,
+    )
 
 
 def consume_admin_recovery_code(admin_id: str, code: str) -> bool:
@@ -90,6 +104,9 @@ def consume_admin_recovery_code(admin_id: str, code: str) -> bool:
     h = _hash_recovery_code(code)
     try:
         doc = _recovery_col().find_one({"_id": admin_id}) or {}
+        expires_at = doc.get("expires_at")
+        if expires_at is not None and float(expires_at) <= time.time():
+            return False
         remaining = list(doc.get("codes") or [])
         if h not in remaining:
             return False
@@ -110,6 +127,9 @@ def clear_admin_recovery_codes(admin_id: str) -> None:
 def recovery_codes_remaining(admin_id: str) -> int:
     try:
         doc = _recovery_col().find_one({"_id": admin_id}) or {}
+        expires_at = doc.get("expires_at")
+        if expires_at is not None and float(expires_at) <= time.time():
+            return 0
         return len(list(doc.get("codes") or []))
     except Exception:
         return 0

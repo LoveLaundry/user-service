@@ -155,3 +155,23 @@ def test_mfa_recover_accepts_one_time_recovery_code(monkeypatch):
         assert "RECOVERY-CODE-1" not in ok.text
     finally:
         app.dependency_overrides.pop(get_current_user, None)
+
+
+def test_recovery_codes_expire(monkeypatch):
+    import time
+    import user_service.admin_console.mfa as mfa_module
+
+    class FakeRecoveryCol:
+        def __init__(self, doc): self.doc = doc
+        def find_one(self, query): return self.doc
+        def update_one(self, query, update): return None
+        def delete_one(self, query): return None
+
+    doc = {
+        "_id": "admin1",
+        "codes": [mfa_module._hash_recovery_code("EXPIRED-CODE")],
+        "expires_at": time.time() - 1,
+    }
+    monkeypatch.setattr(mfa_module, "_recovery_col", lambda: FakeRecoveryCol(doc))
+    assert mfa_module.recovery_codes_remaining("admin1") == 0
+    assert mfa_module.consume_admin_recovery_code("admin1", "EXPIRED-CODE") is False
