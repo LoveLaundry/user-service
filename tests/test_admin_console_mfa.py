@@ -196,3 +196,11 @@ def test_recovery_codes_expiry_warning_metadata(monkeypatch):
     assert out["recovery_codes_expires_at"]
     # no secrets
     assert repr(out).find("x") == -1 or out["recovery_codes_expires_at"].find("x") == -1
+
+
+def test_mfa_setup_rejects_invalid_base32_without_server_error(monkeypatch):
+    import user_service.admin_console.mfa as mfa_module
+    called = {"provisioned": False}
+    monkeypatch.setattr(mfa_module, "provision_admin_totp", lambda *args: called.__setitem__("provisioned", True))
+    assert mfa_module.provision_admin_totp_verified("admin1", "not base32 !!!", "123456") is False
+    assert called["provisioned"] is False

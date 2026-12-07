@@ -44,7 +44,11 @@ def provision_admin_totp_verified(admin_id: str, secret_b32: str, code: str) -> 
     secret = (secret_b32 or "").strip().replace(" ", "").upper()
     if not admin_id or not secret or not code:
         return False
-    if not verify_totp(secret, code):
+    try:
+        verified = verify_totp(secret, code)
+    except (ValueError, __import__("binascii").Error):
+        return False
+    if not verified:
         return False
     provision_admin_totp(admin_id, secret)
     return True
