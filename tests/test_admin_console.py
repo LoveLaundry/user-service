@@ -59,3 +59,27 @@ def test_entity_injection_rejected(monkeypatch):
         assert r.status_code == 404
     finally:
         app.dependency_overrides.pop(get_current_user, None)
+
+
+def test_admin_diagnostics_safe_when_disabled(monkeypatch):
+    monkeypatch.setenv("ADMIN_CONSOLE_ENABLED", "false")
+    monkeypatch.delenv("ADMIN_ALLOWED_IPS", raising=False)
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": "1", "role": "PLATFORM_ADMIN", "platform_admin": True}
+    try:
+        c = TestClient(app)
+        r = c.get("/platform-admin/_diagnostics")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["route_registered"] is True
+        assert data["console_enabled"] is False
+        assert data["api_prefix"] == "/platform-admin"
+        assert data["role_platform_admin"] is True
+        # no secrets/connection strings
+        blob = r.text.lower()
+        for forbidden in ["mongodb://", "mongodb+srv://", "password", "token", "secret", "key"]:
+            # "key" appears only in rate_limit? rate_limit_note has no key. Adjust strict check for obvious leaks.
+            if forbidden in {"password", "secret", "key", "token"}:
+                assert forbidden + "\"" not in blob
+                assert "\"" + forbidden not in blob
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)

@@ -25,7 +25,7 @@ router = APIRouter(prefix="/platform-admin", tags=["platform-admin"])
 
 
 def _enabled() -> None:
-    if os.getenv("ADMIN_CONSOLE_ENABLED", "false").lower() not in {"1", "true", "yes"}:
+    if (os.getenv("ADMIN_CONSOLE_ENABLED", "false") or "").strip().lower() not in {"1", "true", "yes"}:
         raise HTTPException(status_code=404, detail="Not found")
 
 
@@ -54,6 +54,37 @@ def _rec(action: str, request: Request, current_user: dict, **fields):
         route=str(request.url.path),
         **fields,
     )
+
+
+@router.get("/_diagnostics")
+def admin_diagnostics(request: Request, current_user=Depends(require_platform_admin)):
+    """Safe diagnostic booleans; disabled console can still be diagnosed."""
+    from .mfa import has_admin_totp
+    from .security import check_admin_session, ip_allowed, mfa_required
+
+    admin_id = _admin_id(current_user) or ""
+    session_ok = True
+    try:
+        check_admin_session(current_user)
+    except HTTPException:
+        session_ok = False
+    ip_ok = ip_allowed(request.client.host if request.client else None, os.getenv("ADMIN_ALLOWED_IPS", ""))
+    console_enabled = (os.getenv("ADMIN_CONSOLE_ENABLED", "false") or "").strip().lower() in {"1", "true", "yes"}
+    db_type = (os.getenv("DB_TYPE") or "mongodb").strip().lower()
+    return {
+        "route_registered": True,
+        "console_enabled": console_enabled,
+        "api_prefix": "/platform-admin",
+        "proxy_hint": "/api/user/platform-admin (check reverse proxy when using web)",
+        "db_type": db_type,
+        "mfa_required": mfa_required(),
+        "mfa_verified": bool(current_user.get("mfa_verified")),
+        "mfa_enrolled": has_admin_totp(admin_id),
+        "ip_allowlist_ok": ip_ok,
+        "session_ok": session_ok,
+        "role_platform_admin": bool(current_user.get("platform_admin")) or str(current_user.get("role") or "").upper() == "PLATFORM_ADMIN",
+        "rate_limit_note": "check_429_response_if_rate_limited",
+    }
 
 
 @router.get("/connections")
