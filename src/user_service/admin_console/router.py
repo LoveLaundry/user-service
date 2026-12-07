@@ -224,14 +224,23 @@ def mfa_status(request: Request, current_user=Depends(require_platform_admin)):
     check_ip_allowlist(request)
     check_rate_limit(request, current_user)
     admin_id = _admin_id(current_user) or ""
-    from .mfa import recovery_codes_remaining
+    from .mfa import recovery_codes_expiry
+    recovery = recovery_codes_expiry(admin_id)
     out = {
         "enrolled": has_admin_totp(admin_id),
         "mfa_verified": bool(current_user.get("mfa_verified")),
         "mfa_required": mfa_required(),
-        "recovery_codes_remaining": recovery_codes_remaining(admin_id),
+        **recovery,
     }
     _rec("admin.mfa_status", request, current_user, filters=None)
+    if recovery.get("recovery_codes_expired") or recovery.get("recovery_codes_expiring_soon"):
+        _rec(
+            "admin.mfa_recovery_codes_expiry_warning",
+            request,
+            current_user,
+            reveal_reason="expired" if recovery.get("recovery_codes_expired") else "expiring_soon",
+            filters=None,
+        )
     return out
 
 

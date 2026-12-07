@@ -124,6 +124,47 @@ def clear_admin_recovery_codes(admin_id: str) -> None:
         pass
 
 
+def recovery_codes_expiry(admin_id: str, *, warn_within_days: float | None = None) -> dict[str, Any]:
+    """Safe expiry metadata (no secrets); per provisioned recovery-code batch."""
+    try:
+        doc = _recovery_col().find_one({"_id": admin_id}) or {}
+    except Exception:
+        doc = {}
+    remaining = len(list(doc.get("codes") or []))
+    expires_at_raw = doc.get("expires_at")
+    expires_at: float | None = None
+    try:
+        if expires_at_raw is not None:
+            expires_at = float(expires_at_raw)
+    except (TypeError, ValueError):
+        expires_at = None
+    if remaining <= 0 or expires_at is None:
+        return {
+            "recovery_codes_remaining": 0 if remaining <= 0 else remaining,
+            "recovery_codes_expires_at": None,
+            "recovery_codes_expiring_soon": False,
+            "recovery_codes_expired": False,
+        }
+    if warn_within_days is None:
+        try:
+            warn_within_days = float(os.getenv("ADMIN_RECOVERY_CODE_EXPIRY_WARNING_DAYS", "7"))
+        except ValueError:
+            warn_within_days = 7.0
+    if warn_within_days <= 0:
+        warn_within_days = 7.0
+    now = time.time()
+    expired = expires_at <= now
+    expiring_soon = (not expired) and expires_at <= now + warn_within_days * 86400
+    # If expired, actual remaining is zero.
+    remaining_effective = 0 if expired else remaining
+    return {
+        "recovery_codes_remaining": remaining_effective,
+        "recovery_codes_expires_at": datetime.fromtimestamp(expires_at, timezone.utc).isoformat(),
+        "recovery_codes_expiring_soon": expiring_soon,
+        "recovery_codes_expired": expired,
+    }
+
+
 def recovery_codes_remaining(admin_id: str) -> int:
     try:
         doc = _recovery_col().find_one({"_id": admin_id}) or {}

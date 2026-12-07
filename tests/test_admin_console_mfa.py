@@ -175,3 +175,24 @@ def test_recovery_codes_expire(monkeypatch):
     monkeypatch.setattr(mfa_module, "_recovery_col", lambda: FakeRecoveryCol(doc))
     assert mfa_module.recovery_codes_remaining("admin1") == 0
     assert mfa_module.consume_admin_recovery_code("admin1", "EXPIRED-CODE") is False
+
+
+def test_recovery_codes_expiry_warning_metadata(monkeypatch):
+    import time
+    import user_service.admin_console.mfa as mfa_module
+
+    class FakeRecoveryCol:
+        def __init__(self, doc): self.doc = doc
+        def find_one(self, query): return self.doc
+        def update_one(self, query, update): return None
+        def delete_one(self, query): return None
+
+    doc = {"_id": "admin1", "codes": ["x"], "expires_at": time.time() + 3 * 86400}
+    monkeypatch.setattr(mfa_module, "_recovery_col", lambda: FakeRecoveryCol(doc))
+    out = mfa_module.recovery_codes_expiry("admin1", warn_within_days=7)
+    assert out["recovery_codes_remaining"] == 1
+    assert out["recovery_codes_expiring_soon"] is True
+    assert out["recovery_codes_expired"] is False
+    assert out["recovery_codes_expires_at"]
+    # no secrets
+    assert repr(out).find("x") == -1 or out["recovery_codes_expires_at"].find("x") == -1
