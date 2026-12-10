@@ -21,6 +21,7 @@ from fastapi.responses import StreamingResponse
 from ..auth_helper import require_platform_admin
 from ..db_config import load_db_config
 from .audit import list_audit, list_events, mask_secret, record
+from .schema_graph import build_schema_graph, connection_catalog
 
 router = APIRouter(prefix="/platform-admin", tags=["platform-admin"])
 
@@ -90,18 +91,49 @@ def admin_diagnostics(request: Request, current_user=Depends(require_platform_ad
 
 @router.get("/connections")
 def list_connections(request: Request, current_user=Depends(require_admin_console)):
+    """Every configured connection with masked URLs and live status."""
     _enabled()
-    cfg = load_db_config()
-    item = {
-        "db_type": cfg.db_type,
-        "role": "primary",
-        "url": mask_secret(cfg.database_url),
-        "status": "unknown",
-        "tenancy_mode": cfg.tenancy_mode,
-        "db_routing": cfg.db_routing,
-    }
-    _rec("admin.list_connections", request, current_user)
-    return {"items": [item]}
+    try:
+        cfg = load_db_config()
+        db_type = cfg.db_type
+        database_url = cfg.database_url
+        tenancy_mode, db_routing = cfg.tenancy_mode, cfg.db_routing
+        targets = list(cfg.db_targets or [])
+    except Exception:
+        db_type = (os.getenv("DB_TYPE") or "mongodb").strip().lower()
+        database_url = os.getenv("DATABASE_URL") or ""
+        tenancy_mode = os.getenv("TENANCY_MODE", "shared")
+        db_routing = os.getenv("DB_ROUTING", "global")
+        targets = [t.strip() for t in (os.getenv("DB_TARGETS") or "").split(",") if t.strip()]
+
+    status, latency_ms, entity_count = "unknown", None, 0
+    try:
+        insp = _mongo_inspector()
+        ping = insp.ping()
+        status = "ok" if ping.get("ok") else "error"
+        latency_ms = ping.get("latency_ms")
+        try:
+            entity_count = len(insp.list_entities())
+        except Exception:
+            entity_count = 0
+    except Exception:
+        pass
+
+    items = connection_catalog(
+        db_type=db_type,
+        database_url=database_url,
+        extra_engines=targets,
+        entity_count=entity_count,
+        latency_ms=latency_ms,
+        status=status,
+    )
+    for item in items:
+        item["db_type"] = item["engine"]
+        item["url"] = item.get("masked_url")
+        item["tenancy_mode"] = tenancy_mode
+        item["db_routing"] = db_routing
+    _rec("admin.list_connections", request, current_user, row_counts={"returned": len(items)})
+    return {"items": items, "tenancy_mode": tenancy_mode, "db_routing": db_routing}
 
 
 def _mongo_inspector():
@@ -134,189 +166,17 @@ def _relationship_name(value: str | None) -> str | None:
     return value
 
 
-def _mongo_target_for_field(field: str, known: set[str]) -> str | None:
-    """Conservative Mongo reference inference. Never returns a query instruction."""
-    f = (field or "").strip()
-    if not f:
-        return None
-
-    # Project + common explicit field names
-    if f in {"laundry_id", "tenant_id", "associated_laundry_id", "laundry_slug"}:
-        for cand in ("laundries", "tenants", "tenant_registry"):
-            if cand in known:
-                return cand
-    if f in {"user_id", "member_id"}:
-        for cand in ("users", "user", "memberships"):
-            if cand in known:
-                return cand
-    if f == "auth_id":
-        for cand in ("users", "user"):
-            if cand in known:
-                return cand
-    if f == "hotel_id":
-        for cand in ("hotels", "hotel"):
-            if cand in known:
-                return cand
-    if f == "shop_id":
-        for cand in ("shops", "shop"):
-            if cand in known:
-                return cand
-    if f == "hotel_code" and "hotels" in known:
-        return "hotels"
-    if f == "shop_code" and "shops" in known:
-        return "shops"
-    if f == "client_id":
-        for cand in ("client_accounts", "users"):
-            if cand in known:
-                return cand
-
-    aliases = {
-        "quotation_id": ("quotations", "quotation"),
-        "gatepass_id": ("gatepasses", "gatepass", "gate_passes"),
-        "delivery_id": ("deliveries", "delivery"),
-        "bill_id": ("bills", "bill"),
-        "order_id": ("orders", "order", "shop_bills", "bills"),
-        "entity_id": ("entities", "entity"),
-        "item_id": ("items", "item"),
-        "customer_id": ("customers", "customer"),
-        "employee_id": ("employees", "employee"),
-    }
-    if f in aliases:
-        for cand in aliases[f]:
-            if cand in known:
-                return cand
-
-    if not f.endswith("_id") or f == "_id":
-        return None
-    base = f[:-3]
-    candidates = [base, base + "s", base + "es"]
-    if base.endswith("y"):
-        candidates.append(base[:-1] + "ies")
-    if base.endswith("s"):
-        candidates.append(base + "es")
-    candidates.extend([base + "_records", base + "_collection"])
-    for cand in candidates:
-        if cand in known:
-            return cand
-    return None
-
-
-def _mongo_target_fields(field: str, target: str) -> list[str]:
-    """Best-known target key for conservative Mongo inferences."""
-    f = (field or "").strip()
-    if f in {"laundry_id", "tenant_id", "associated_laundry_id", "laundry_slug"} and target == "laundries":
-        return ["laundry_id"]
-    if f == "auth_id":
-        return ["auth_id"]
-    if f == "hotel_id" and target == "hotels":
-        return ["hotel_id"]
-    if f == "hotel_code" and target == "hotels":
-        return ["hotel_id"]
-    if f == "shop_id" and target == "shops":
-        return ["shop_id"]
-    if f == "shop_code" and target == "shops":
-        return ["shop_id"]
-    return ["_id"]
-
-
-def _collect_schema_with_relationships(insp) -> dict:
-    entity_summaries = insp.list_entities()
-    known = {e.get("name") for e in entity_summaries if e.get("name")}
-    known_str = {str(x) for x in known if x}
-    entities: list[dict] = []
-    relationships: list[dict] = []
-
-    for summary in entity_summaries:
-        name = summary.get("name")
-        if not name:
-            continue
-        name = str(name)
-        desc = insp.describe_entity(name)
-        fields = desc.get("fields") or []
-        # normalize safe metadata only; no values
-        norm_fields = []
-        for f in fields:
-            fname = str(f.get("name") or "")
-            norm_fields.append({
-                "name": fname,
-                "type": str(f.get("type") or "unknown"),
-                "nullability": bool(f.get("nullability", True)),
-                "sensitive": bool(f.get("sensitive") or fname.lower().find("password") >= 0 or fname.lower().find("token") >= 0 or fname.lower().find("secret") >= 0 or fname.lower().find("key") >= 0),
-                "primary_key": bool(f.get("primary_key")) or fname in {"_id", "id"},
-            })
-        entities.append({
-            **summary,
-            "name": name,
-            "fields": norm_fields,
-            "indexes": desc.get("indexes") or [],
-            "constraints": desc.get("constraints") or [],
-            "tenant_owned": bool(desc.get("tenant_owned") or summary.get("tenant_owned")),
-            "control_plane": bool(desc.get("control_plane") or summary.get("control_plane")),
-        })
-
-        # Declared SQL foreign keys from inspector
-        for fk in (desc.get("foreign_keys") or []):
-            target = fk.get("target_entity") or fk.get("referred_table") or fk.get("target")
-            source_fields = fk.get("source_fields") or fk.get("constrained_columns") or []
-            target_fields = fk.get("target_fields") or fk.get("referred_columns") or ["id"]
-            if target:
-                relationships.append({
-                    "source_entity": name,
-                    "source_fields": source_fields,
-                    "target_entity": str(target),
-                    "target_fields": target_fields,
-                    "name": fk.get("name") or f"{name}_{'_'.join(source_fields)}_fk",
-                    "kind": "foreign_key",
-                })
-
-        # Existing inspector-emitted FK indexes (fallback), only if no explicit FK.
-        if not (desc.get("foreign_keys") or []):
-            for idx in (desc.get("indexes") or []):
-                if not idx.get("foreign_key"):
-                    continue
-                keys = idx.get("keys") or []
-                source_fields = [k[0] for k in keys if isinstance(k, (list, tuple)) and k]
-                if not source_fields:
-                    continue
-                target = _mongo_target_for_field(source_fields[0], known_str)
-                if target:
-                    relationships.append({
-                        "source_entity": name,
-                        "source_fields": source_fields,
-                        "target_entity": target,
-                        "target_fields": _mongo_target_fields(source_fields[0], target),
-                        "name": idx.get("name") or "inferred_fk",
-                        "kind": "inferred",
-                    })
-
-        # Conservative field-name inference for Mongo/source docs. Skip control fields.
-        is_mongo = type(insp).__name__ == "MongoDatabaseInspector"
-        if is_mongo:
-            declared_sources = {(r["source_entity"], tuple(r.get("source_fields") or [])) for r in relationships if r.get("source_entity") == name}
-            for f in norm_fields:
-                fname = f["name"]
-                target = _mongo_target_for_field(fname, known_str)
-                if not target or target == name:
-                    continue
-                if (name, (fname,)) in declared_sources:
-                    continue
-                relationships.append({
-                    "source_entity": name,
-                    "source_fields": [fname],
-                    "target_entity": target,
-                    "target_fields": _mongo_target_fields(fname, target),
-                    "name": f"{name}_{fname}_inferred",
-                    "kind": "inferred",
-                })
-
-    return {"entities": entities, "relationships": relationships}
-
-
 @router.get("/databases/{db_id}/relationships")
 def list_relationships(db_id: str, request: Request, current_user=Depends(require_admin_console)):
+    """Legacy flat view (entities + relationships) backed by the graph builder.
+
+    Kept for older clients; ``/graph`` adds connection grouping, cardinality
+    and embedded-document metadata on top of the same scan.
+    """
     _enabled()
     insp = _mongo_inspector()
-    out = _collect_schema_with_relationships(insp)
+    graph = build_schema_graph(insp, db_id=db_id, engine=str(getattr(insp, "id", "") or "unknown"))
+    out = {"entities": graph["entities"], "relationships": graph["relationships"]}
     _rec(
         "admin.list_relationships",
         request,
@@ -347,6 +207,83 @@ def describe_entity(db_id: str, name: str, request: Request, current_user=Depend
     out = insp.describe_entity(name)
     _rec("admin.describe_entity", request, current_user, db_id=db_id, database=db_id, entity=name)
     return out
+
+
+_GRAPH_CACHE: dict[str, tuple[float, dict]] = {}
+_GRAPH_TTL_SECONDS = 30.0
+
+
+@router.get("/databases/{db_id}/graph")
+def schema_graph(
+    db_id: str,
+    request: Request,
+    refresh: bool = False,
+    budget_ms: int = 20000,
+    current_user=Depends(require_admin_console),
+):
+    """Render-ready UML graph: connections, entities, fields and typed edges.
+
+    Engine agnostic - relational engines use declared foreign keys, document
+    engines use index/naming references plus embedded-document composition.
+    Cached briefly so view toggles stay instant; ``?refresh=true`` re-scans.
+    """
+    _enabled()
+    import time
+
+    import hashlib
+
+    target = os.getenv("DATABASE_URL") or os.getenv("MONGODB_MAIN_URI") or ""
+    key = f"{db_id}:{os.getenv('DB_TYPE', 'mongodb')}:{hashlib.sha1(target.encode('utf-8')).hexdigest()[:12]}"
+    now = time.monotonic()
+    cached = _GRAPH_CACHE.get(key)
+    if cached and not refresh and (now - cached[0]) < _GRAPH_TTL_SECONDS:
+        _rec("admin.schema_graph", request, current_user, db_id=db_id, database=db_id, cached=True)
+        return {**cached[1], "cached": True}
+
+    started = time.perf_counter()
+    insp = _mongo_inspector()
+    engine = str(getattr(insp, "id", "") or os.getenv("DB_TYPE") or "unknown")
+    graph = build_schema_graph(insp, db_id=db_id, engine=engine, budget_ms=max(2000, min(budget_ms, 60000)))
+    duration_ms = round((time.perf_counter() - started) * 1000, 1)
+    graph["duration_ms"] = duration_ms
+    graph["cached"] = False
+
+    ping = {"ok": False, "latency_ms": None}
+    try:
+        ping = insp.ping()
+    except Exception:
+        pass
+    try:
+        targets = [t.strip() for t in (os.getenv("DB_TARGETS") or "").split(",") if t.strip()]
+    except Exception:
+        targets = []
+    graph["connections"] = connection_catalog(
+        db_type=engine,
+        database_url=os.getenv("DATABASE_URL"),
+        extra_engines=targets,
+        entity_count=len(graph["entities"]),
+        latency_ms=ping.get("latency_ms"),
+        status="ok" if ping.get("ok") else "error",
+    )
+    graph["generated_at"] = datetime.now(timezone.utc).isoformat()
+    graph["note"] = "Metadata only. Values are never read; sensitive field names are masked in the UI."
+
+    _GRAPH_CACHE[key] = (now, graph)
+    if len(_GRAPH_CACHE) > 8:
+        oldest = sorted(_GRAPH_CACHE.items(), key=lambda kv: kv[1][0])[:2]
+        for stale_key, _ in oldest:
+            _GRAPH_CACHE.pop(stale_key, None)
+
+    _rec(
+        "admin.schema_graph",
+        request,
+        current_user,
+        db_id=db_id,
+        database=db_id,
+        row_counts={"entities": len(graph["entities"]), "relationships": len(graph["relationships"])},
+        duration_ms=duration_ms,
+    )
+    return graph
 
 
 @router.get("/databases/{db_id}/entities/{name}/counts-by-tenant")
