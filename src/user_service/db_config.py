@@ -8,12 +8,13 @@ import os
 from dataclasses import dataclass
 from typing import Optional
 
-SUPPORTED = {"postgres", "mysql", "mongodb", "prisma"}
+SUPPORTED = {"postgres", "mysql", "mongodb", "sqlite", "prisma"}
 SCHEMES = {
     "postgres": ("postgresql://", "postgres://", "postgresql+"),
     "mysql": ("mysql://", "mysql+"),
     "mongodb": ("mongodb://", "mongodb+srv://"),
-    "prisma": ("postgresql://", "postgres://", "postgresql+", "mysql://", "mysql+"),
+    "sqlite": ("sqlite://", "sqlite+", "file:"),
+    "prisma": ("postgresql://", "postgres://", "postgresql+", "mysql://", "mysql+", "sqlite://", "sqlite+", "file:"),
 }
 
 
@@ -48,7 +49,9 @@ def load_db_config(env: dict[str, str] | None = None) -> DbConfig:
 
     # Backward compat: if DB_TYPE not set, infer from URL (existing behavior).
     if not db_type:
-        if database_url.startswith(("mongodb://", "mongodb+srv://")):
+        if database_url.startswith(("sqlite://", "sqlite+", "file:")):
+            db_type = "sqlite"
+        elif database_url.startswith(("mongodb://", "mongodb+srv://")):
             db_type = "mongodb"
         elif database_url.startswith(("postgresql://", "postgres://", "postgresql+")):
             db_type = "postgres"
@@ -61,7 +64,7 @@ def load_db_config(env: dict[str, str] | None = None) -> DbConfig:
     _require(bool(database_url), f"DATABASE_URL (or DB_<TYPE>_URL) is required for DB_TYPE={db_type}")
 
     if db_type == "prisma":
-        _require(prisma_provider in {"postgresql", "mysql"}, "PRISMA_PROVIDER must be 'postgresql' or 'mysql' when DB_TYPE=prisma")
+        _require(prisma_provider in {"postgresql", "mysql", "sqlite"}, "PRISMA_PROVIDER must be 'postgresql', 'mysql', or 'sqlite' when DB_TYPE=prisma")
         allowed = SCHEMES[prisma_provider]  # type: ignore[index]
         _require(database_url.startswith(allowed), f"DATABASE_URL scheme does not match PRISMA_PROVIDER={prisma_provider}")
     else:

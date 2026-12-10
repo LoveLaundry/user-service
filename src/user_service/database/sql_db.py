@@ -5,8 +5,6 @@ from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from .document_store import normalize_sql_url
 
-from .document_store import normalize_sql_url
-
 load_dotenv()
 
 DATABASE_URL = os.getenv("DATABASE_URL")
