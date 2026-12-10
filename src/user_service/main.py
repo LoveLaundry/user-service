@@ -201,7 +201,7 @@ app.include_router(admin_database_router)
 @app.on_event("startup")
 def startup_event():
     try:
-        if DB_TYPE in (DatabaseType.POSTGRESQL, DatabaseType.SQLITE):
+        if DB_TYPE != DatabaseType.MONGODB:
             from .database import Base, engine
             if engine:
                 Base.metadata.create_all(bind=engine)

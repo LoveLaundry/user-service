@@ -16,6 +16,9 @@ from __future__ import annotations
 
 from pymongo import MongoClient
 
+from ..config import DB_TYPE, DatabaseType, PRISMA_PROVIDER
+from .document_store import SqlDocumentStore
+
 from ..config import (
     resolve_local_db,
     resolve_local_uri,
@@ -45,16 +48,24 @@ def _resolve(role: str) -> tuple[str, str]:
     raise ValueError(f"Unknown database role: {role}")
 
 
-def get_client(role: str) -> MongoClient:
-    """Return the role-specific pymongo client, creating it once."""
+def _use_sql() -> bool:
+    return DB_TYPE != DatabaseType.MONGODB
+
+
+def get_client(role: str):
+    """Return the role-specific client (Mongo or SQL document store)."""
     role = role.upper()
     if role not in _clients:
         uri, _ = _resolve(role)
-        _clients[role] = MongoClient(
-            uri,
-            serverSelectionTimeoutMS=5000,
-            connectTimeoutMS=5000,
-        )
+        if _use_sql():
+            provider = PRISMA_PROVIDER if DB_TYPE == DatabaseType.PRISMA else None
+            _clients[role] = SqlDocumentStore(uri, provider)
+        else:
+            _clients[role] = MongoClient(
+                uri,
+                serverSelectionTimeoutMS=5000,
+                connectTimeoutMS=5000,
+            )
     return _clients[role]
 
 
@@ -70,6 +81,8 @@ def get_database(role: str):
 def ping(role: str) -> bool:
     """Ping a database role. Returns True when reachable."""
     try:
+        if _use_sql():
+            return bool(get_client(role).ping())
         get_client(role).admin.command("ping")
         return True
     except Exception:
@@ -80,7 +93,9 @@ def close_all() -> None:
     """Close all role clients. Call on application shutdown."""
     for client in _clients.values():
         try:
-            client.close()
+            close = getattr(client, "dispose", None) or getattr(client, "close", None)
+            if callable(close):
+                close()
         except Exception:
             pass
     _clients.clear()
