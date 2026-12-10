@@ -17,7 +17,7 @@ from __future__ import annotations
 from pymongo import MongoClient
 
 from ..config import DB_TYPE, DatabaseType, PRISMA_PROVIDER
-from .document_store import SqlDocumentStore
+from .document_store import SqlDocumentStore, derive_sql_role_url
 
 from ..config import (
     resolve_local_db,
@@ -37,7 +37,7 @@ _clients: dict[str, MongoClient] = {}
 _databases: dict = {}
 
 
-def _resolve(role: str) -> tuple[str, str]:
+def _resolve_raw(role: str) -> tuple[str, str]:
     """Return (uri, db_name) for the given role."""
     if role == ROLE_MAIN:
         return resolve_main_uri(), resolve_main_db()
@@ -46,6 +46,18 @@ def _resolve(role: str) -> tuple[str, str]:
     if role == ROLE_LOCAL:
         return resolve_local_uri(), resolve_local_db()
     raise ValueError(f"Unknown database role: {role}")
+
+
+def _resolve(role: str) -> tuple[str, str]:
+    uri, db_name = _resolve_raw(role)
+    if role.upper() != ROLE_MAIN and uri == "mongodb://unconfigured":
+        main_uri, _ = _resolve_raw(ROLE_MAIN)
+        if not main_uri.lower().startswith(("mongodb://", "mongodb+srv://")):
+            suffix = "_secondary" if role.upper() == ROLE_SECONDARY else "_local"
+            uri = derive_sql_role_url(main_uri, suffix)
+            if db_name and not db_name.endswith(suffix):
+                db_name += suffix
+    return uri, db_name
 
 
 def _use_sql() -> bool:
