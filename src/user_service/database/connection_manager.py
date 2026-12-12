@@ -19,6 +19,9 @@ logger = logging.getLogger(__name__)
 
 from pymongo import MongoClient
 
+from ..config import DB_TYPE, DatabaseType, PRISMA_PROVIDER
+from .document_store import SqlDocumentStore, derive_sql_role_url
+
 from ..config import (
     resolve_local_db,
     resolve_local_uri,
@@ -37,7 +40,7 @@ _clients: dict[str, MongoClient] = {}
 _databases: dict = {}
 
 
-def _resolve(role: str) -> tuple[str, str]:
+def _resolve_raw(role: str) -> tuple[str, str]:
     """Return (uri, db_name) for the given role."""
     if role == ROLE_MAIN:
         return resolve_main_uri(), resolve_main_db()
@@ -48,16 +51,36 @@ def _resolve(role: str) -> tuple[str, str]:
     raise ValueError(f"Unknown database role: {role}")
 
 
-def get_client(role: str) -> MongoClient:
-    """Return the role-specific pymongo client, creating it once."""
+def _resolve(role: str) -> tuple[str, str]:
+    uri, db_name = _resolve_raw(role)
+    if role.upper() != ROLE_MAIN and uri == "mongodb://unconfigured":
+        main_uri, _ = _resolve_raw(ROLE_MAIN)
+        if not main_uri.lower().startswith(("mongodb://", "mongodb+srv://")):
+            suffix = "_secondary" if role.upper() == ROLE_SECONDARY else "_local"
+            uri = derive_sql_role_url(main_uri, suffix)
+            if db_name and not db_name.endswith(suffix):
+                db_name += suffix
+    return uri, db_name
+
+
+def _use_sql() -> bool:
+    return DB_TYPE != DatabaseType.MONGODB
+
+
+def get_client(role: str):
+    """Return the role-specific client (Mongo or SQL document store)."""
     role = role.upper()
     if role not in _clients:
         uri, _ = _resolve(role)
-        _clients[role] = MongoClient(
-            uri,
-            serverSelectionTimeoutMS=5000,
-            connectTimeoutMS=5000,
-        )
+        if _use_sql():
+            provider = PRISMA_PROVIDER if DB_TYPE == DatabaseType.PRISMA else None
+            _clients[role] = SqlDocumentStore(uri, provider)
+        else:
+            _clients[role] = MongoClient(
+                uri,
+                serverSelectionTimeoutMS=5000,
+                connectTimeoutMS=5000,
+            )
     return _clients[role]
 
 
@@ -73,6 +96,8 @@ def get_database(role: str):
 def ping(role: str) -> bool:
     """Ping a database role. Returns True when reachable."""
     try:
+        if _use_sql():
+            return bool(get_client(role).ping())
         get_client(role).admin.command("ping")
         return True
     except Exception:
@@ -83,7 +108,9 @@ def close_all() -> None:
     """Close all role clients. Call on application shutdown."""
     for client in _clients.values():
         try:
-            client.close()
+            close = getattr(client, "dispose", None) or getattr(client, "close", None)
+            if callable(close):
+                close()
         except Exception:
             logger.warning("non-fatal error suppressed", exc_info=True)
     _clients.clear()

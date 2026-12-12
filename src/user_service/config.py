@@ -8,38 +8,49 @@ load_dotenv()
 class DatabaseType(Enum):
     MONGODB = "mongodb"
     POSTGRESQL = "postgresql"
+    MYSQL = "mysql"
     SQLITE = "sqlite"
+    PRISMA = "prisma"
 
 
 def detect_database_type(database_url: str) -> DatabaseType:
-    """
-    Detect the database type from the DATABASE_URL.
-    
-    MongoDB URLs start with: mongodb:// or mongodb+srv://
-    PostgreSQL URLs start with: postgresql:// or postgresql+psycopg://
-    SQLite URLs start with: sqlite:///
-    """
+    """Infer the engine from a SQLAlchemy/Mongo connection URL."""
     if not database_url:
         raise ValueError("DATABASE_URL is not set")
-    
-    database_url_lower = database_url.lower()
-    
-    if database_url_lower.startswith("mongodb://") or database_url_lower.startswith("mongodb+srv://"):
+    u = database_url.lower()
+    if u.startswith(("mongodb://", "mongodb+srv://")):
         return DatabaseType.MONGODB
-    elif database_url_lower.startswith("postgresql://") or database_url_lower.startswith("postgresql+"):
+    if u.startswith(("postgres://", "postgresql://", "postgresql+", "postgres+")):
         return DatabaseType.POSTGRESQL
-    elif database_url_lower.startswith("sqlite:///"):
+    if u.startswith(("mysql://", "mysql+")):
+        return DatabaseType.MYSQL
+    if u.startswith(("sqlite://", "sqlite+", "file:")):
         return DatabaseType.SQLITE
-    else:
-        raise ValueError(f"Unsupported database URL format: {database_url}")
+    raise ValueError(f"Unsupported database URL format: {database_url}")
 
 
-# Prefer DATABASE_URL; fall back to MONGODB_MAIN_URI for Vercel.
-DATABASE_URL = os.getenv("DATABASE_URL") or os.getenv("MONGODB_MAIN_URI") or ""
+# Prefer DATABASE_URL; DB_MAIN_URL/MONGODB_MAIN_URI are MAIN-role aliases.
+DATABASE_URL = os.getenv("DATABASE_URL") or os.getenv("DB_MAIN_URL") or os.getenv("MONGODB_MAIN_URI") or ""
+PRISMA_PROVIDER = (os.getenv("PRISMA_PROVIDER") or "").strip().lower() or None
+DB_TYPE_ENV = (os.getenv("DB_TYPE") or "").strip().lower()
 if not DATABASE_URL:
-    # Avoid hard-crashing the serverless import; health/routes will fail clearly later.
     DATABASE_URL = "mongodb://127.0.0.1:27017"
     DB_TYPE = DatabaseType.MONGODB
+elif DB_TYPE_ENV:
+    aliases = {
+        "mongo": DatabaseType.MONGODB, "mongodb": DatabaseType.MONGODB,
+        "postgres": DatabaseType.POSTGRESQL, "postgresql": DatabaseType.POSTGRESQL,
+        "mysql": DatabaseType.MYSQL, "sqlite": DatabaseType.SQLITE, "prisma": DatabaseType.PRISMA,
+    }
+    if DB_TYPE_ENV not in aliases:
+        raise ValueError(f"Unsupported DB_TYPE '{DB_TYPE_ENV}'")
+    DB_TYPE = aliases[DB_TYPE_ENV]
+    if DB_TYPE == DatabaseType.PRISMA:
+        provider = PRISMA_PROVIDER or detect_database_type(DATABASE_URL).value
+        if provider in {"postgres", "postgresql"}:
+            DB_TYPE = DatabaseType.PRISMA
+        elif provider not in {"mysql", "sqlite"}:
+            raise ValueError("PRISMA_PROVIDER must be postgresql, mysql, or sqlite when DB_TYPE=prisma")
 else:
     DB_TYPE = detect_database_type(DATABASE_URL)
 
@@ -50,6 +61,9 @@ MONGODB_COLLECTION = os.getenv("MONGODB_COLLECTION", "users")
 # MAIN        — production source of truth (all normal reads/writes).
 # SECONDARY   — verification/replica DB, written only by the sync worker.
 # LOCAL       — admin-triggered replica; never a read source for the API.
+DB_MAIN_URL = os.getenv("DB_MAIN_URL")
+DB_SECONDARY_URL = os.getenv("DB_SECONDARY_URL")
+DB_LOCAL_URL = os.getenv("DB_LOCAL_URL")
 MONGODB_MAIN_URI = os.getenv("MONGODB_MAIN_URI")
 MONGODB_MAIN_DB = os.getenv("MONGODB_MAIN_DB")
 MONGODB_SECONDARY_URI = os.getenv("MONGODB_SECONDARY_URI")
@@ -66,7 +80,7 @@ SYNC_ENABLED = os.getenv("SYNC_ENABLED", "true").lower() in ("true", "1", "yes")
 
 # ─── Resolved role databases ───────────────────────────────────────────
 def resolve_main_uri() -> str:
-    return MONGODB_MAIN_URI or DATABASE_URL
+    return DB_MAIN_URL or MONGODB_MAIN_URI or DATABASE_URL
 
 
 def resolve_main_db() -> str:
@@ -74,7 +88,7 @@ def resolve_main_db() -> str:
 
 
 def resolve_secondary_uri() -> str:
-    return MONGODB_SECONDARY_URI or "mongodb://unconfigured"
+    return DB_SECONDARY_URL or MONGODB_SECONDARY_URI or "mongodb://unconfigured"
 
 
 def resolve_secondary_db() -> str:
@@ -82,7 +96,7 @@ def resolve_secondary_db() -> str:
 
 
 def resolve_local_uri() -> str:
-    return MONGODB_LOCAL_URI or "mongodb://unconfigured"
+    return DB_LOCAL_URL or MONGODB_LOCAL_URI or "mongodb://unconfigured"
 
 
 def resolve_local_db() -> str:

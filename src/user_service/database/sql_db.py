@@ -3,12 +3,17 @@ from dotenv import load_dotenv
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
+from .document_store import normalize_sql_url
+
 load_dotenv()
 
 DATABASE_URL = os.getenv("DATABASE_URL")
 
 if DATABASE_URL and not (DATABASE_URL.startswith("mongodb://") or DATABASE_URL.startswith("mongodb+srv://")):
-    engine = create_engine(DATABASE_URL)
+    provider = (os.getenv("PRISMA_PROVIDER") or "").strip().lower() or None
+    normalized = normalize_sql_url(DATABASE_URL, provider)
+    connect_args = {"check_same_thread": False} if normalized.startswith("sqlite") else {}
+    engine = create_engine(normalized, pool_pre_ping=True, connect_args=connect_args)
     SessionLocal = sessionmaker(bind=engine)
 else:
     engine = None

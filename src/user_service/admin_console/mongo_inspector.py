@@ -1,4 +1,4 @@
-"""MongoDB DatabaseInspector (read-only, Phase 9).
+﻿"""MongoDB DatabaseInspector (read-only, Phase 9).
 
 - list discovered collections + estimated counts
 - schema inference from sampled documents + indexes
@@ -56,14 +56,18 @@ class MongoDatabaseInspector(DatabaseInspector):
         self.role = role
         self.id = id
         self.query_timeout_ms = query_timeout_ms
+        self._names_cache: list[str] | None = None
 
     # --- helpers ---
     def _entity_names(self) -> list[str]:
+        if self._names_cache is not None:
+            return self._names_cache
         try:
             names = list(self._db.list_collection_names())
         except Exception:
             names = []
-        return sorted(n for n in names if not n.startswith("system."))
+        self._names_cache = sorted(n for n in names if not n.startswith("system."))
+        return self._names_cache
 
     def _sample_fields(self, name: str, limit: int = 50) -> dict[str, str]:
         fields: dict[str, str] = {}
@@ -86,6 +90,38 @@ class MongoDatabaseInspector(DatabaseInspector):
         return fields
 
     # --- port ---
+    def _sample_nested(self, name: str, limit: int = 50, max_parents: int = 40) -> dict[str, dict[str, str]]:
+        """One level of embedded-document keys (composition), names/types only."""
+        nested: dict[str, dict[str, str]] = {}
+        try:
+            cursor = self._db[name].find({}).limit(limit).max_time_ms(self.query_timeout_ms)
+            for doc in cursor:
+                for k, v in doc.items():
+                    if len(nested) >= max_parents and k not in nested:
+                        continue
+                    child = None
+                    if isinstance(v, dict):
+                        child = v
+                    elif isinstance(v, list) and v and isinstance(v[0], dict):
+                        child = v[0]
+                    if not isinstance(child, dict):
+                        continue
+                    bucket = nested.setdefault(k, {})
+                    for ck, cv in child.items():
+                        if ck in bucket:
+                            continue
+                        ct = type(cv).__name__
+                        if isinstance(cv, ObjectId):
+                            ct = "ObjectId"
+                        elif isinstance(cv, dict):
+                            ct = "document"
+                        elif isinstance(cv, list):
+                            ct = "array"
+                        bucket[ck] = ct
+        except Exception:
+            pass
+        return nested
+
     def ping(self) -> dict[str, Any]:
         t0 = __import__("time").perf_counter()
         ok = False
@@ -143,12 +179,12 @@ class MongoDatabaseInspector(DatabaseInspector):
             })
         return out
 
-    def describe_entity(self, name: str) -> dict[str, Any]:
+    def describe_entity(self, name: str, sample_limit: int = 100) -> dict[str, Any]:
         known = set(self._entity_names())
         if name not in known:
             from fastapi import HTTPException
             raise HTTPException(status_code=404, detail="Entity not found")
-        fields = self._sample_fields(name, limit=100)
+        fields = self._sample_fields(name, limit=max(10, min(int(sample_limit or 100), 100)))
         indexes = []
         try:
             for idx_name, spec in (self._db[name].index_information() or {}).items():
@@ -162,10 +198,15 @@ class MongoDatabaseInspector(DatabaseInspector):
         except Exception:
             indexes = []
         nullability = {k: True for k in fields}  # schemaless; can't prove non-null without full scan
+        nested = self._sample_nested(name, limit=min(50, max(10, int(sample_limit or 50))))
         return {
             "name": name,
-            "fields": [{"name": k, "type": v, "sensitive": _is_sensitive_key(k)} for k, v in sorted(fields.items())],
+            "fields": [
+                {"name": k, "type": v, "sensitive": _is_sensitive_key(k), "nested": sorted((nested.get(k) or {}).keys())}
+                for k, v in sorted(fields.items())
+            ],
             "nullability": nullability,
+            "nested": nested,
             "indexes": indexes,
             "tenant_owned": any(k in fields for k in ("laundry_id", "tenant_id")),
             "control_plane": name in {"laundries", "tenant_registry", "platform_admins", "migrations"},

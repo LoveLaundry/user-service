@@ -41,30 +41,24 @@ def create_database(env: dict[str, str] | None = None) -> DatabaseBundle:
         uow = MongoUnitOfWork(get_client("MAIN"), get_database("MAIN"))
         return DatabaseBundle(config=cfg, users=repo, unit_of_work=uow, engine=get_client("MAIN"))
 
-    if db_type in {"postgres", "mysql"}:
+    if db_type in {"postgres", "mysql", "sqlite", "prisma"}:
         from sqlalchemy import create_engine
         from sqlalchemy.orm import sessionmaker
         from .adapters.sql.unit_of_work import SqlUnitOfWork
         from .adapters.sql.user_repository import SqlUserRepository
+        from .database.document_store import normalize_sql_url
+        url = normalize_sql_url(cfg.database_url, cfg.prisma_provider if db_type == "prisma" else None)
         pool_size = int((env or os.environ).get("DB_POOL_SIZE", "5"))
         max_overflow = int((env or os.environ).get("DB_MAX_OVERFLOW", "5"))
-        engine = create_engine(cfg.database_url, pool_size=pool_size, max_overflow=max_overflow, pool_pre_ping=True)
+        engine_kwargs = {"pool_pre_ping": True}
+        if not url.lower().startswith("sqlite"):
+            engine_kwargs.update(pool_size=pool_size, max_overflow=max_overflow)
+        engine = create_engine(url, **engine_kwargs)
         session_factory = sessionmaker(bind=engine)
         # default repo bound to a short-lived session; prefer UoW for writes
         session = session_factory()
         repo = SqlUserRepository(session)
         uow = SqlUnitOfWork(session_factory)
         return DatabaseBundle(config=cfg, users=repo, unit_of_work=uow, engine=engine)
-
-    if db_type == "prisma":
-        # prisma-client-py: client is generated per provider schema.
-        # We expose config + schema selection; runtime client wiring happens after prisma generate.
-        from .adapters.prisma.client import prisma_schema_path
-        return DatabaseBundle(
-            config=cfg,
-            users=None,
-            unit_of_work=None,
-            engine={"provider": cfg.prisma_provider, "schema": prisma_schema_path(cfg.prisma_provider)},
-        )
 
     raise RuntimeError(f"Unsupported DB_TYPE: {db_type}")
