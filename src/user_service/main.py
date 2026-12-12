@@ -71,6 +71,7 @@ from .services import synchronization_service
 from .tenancy import resolve_laundry_id
 
 
+import asyncio
 import logging
 import os
 import sentry_sdk
@@ -179,16 +180,48 @@ def root():
     }
 
 
+def _database_reachable() -> bool:
+    """Best-effort connectivity check for the configured DB_TYPE."""
+    try:
+        if DB_TYPE == DatabaseType.MONGODB:
+            from .database.connection_manager import ROLE_MAIN, ping
+
+            return ping(ROLE_MAIN)
+        from .database import engine
+
+        if engine is None:
+            return False
+        with engine.connect() as conn:
+            conn.exec_driver_sql("SELECT 1")
+        return True
+    except Exception:
+        logger.exception("Database health check failed")
+        return False
+
+
+@app.get("/live")
+async def live():
+    """Cheap liveness probe — no I/O."""
+    return {"status": "ok"}
+
+
 @app.get("/health")
-def health():
-    return {
-        "status": "ok",
+async def health():
+    db_ok = await asyncio.to_thread(_database_reachable)
+    rate_limiting = any(
+        getattr(m.cls, "__name__", "") == "RateLimitMiddleware"
+        for m in app.user_middleware
+    )
+    payload = {
+        "status": "ok" if db_ok else "degraded",
+        "database": DB_TYPE.value,
         "security": {
             "headers": True,
-            "rate_limiting": True,
+            "rate_limiting": rate_limiting,
             "insecure_defaults": insecure_flags(),
         },
     }
+    return JSONResponse(status_code=200 if db_ok else 503, content=payload)
 
 
 # ── Auth routes (public) ────────────────────────────────────────────────────────
