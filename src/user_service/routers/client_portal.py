@@ -3,13 +3,13 @@
 Split from `main.py`; shares router(s) from
 `account_common`.
 """
-from ..auth_helper import get_current_user, is_platform_admin, require_role
+from ..auth_helper import apply_session_cookie, clear_session_cookie, get_current_user, is_platform_admin, require_role
 from ..client_accounts import authenticate as authenticate_client, build_client_token, client_scope_of, create_client_account, get_client_session, list_for_laundry as list_client_accounts, normalize_client_type, normalize_role, public_view as client_public_view, set_status as set_client_status
 from ..client_associations import list_associations as list_client_associations, switch_to as switch_client_laundry
 from ..memberships import normalize_laundry_id
 from ..services import login_throttle
 from ..tenancy import resolve_laundry_id
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 from .account_common import _membership_admin_scope, _require_membership_scope
 from fastapi import APIRouter
@@ -51,7 +51,7 @@ class ClientStatusPayload(BaseModel):
     status: str
 
 @router.post("/client/auth/login")
-def client_login(payload: ClientLoginPayload, request: Request = None):
+def client_login(payload: ClientLoginPayload, request: Request = None, response: Response = None):
     """Sign in a hotel user. Same generic error for unknown and wrong password."""
     client_ip = (request.client.host if request and request.client else "unknown")
     login_throttle.assert_login_allowed(payload.auth_id, client_ip)
@@ -62,11 +62,23 @@ def client_login(payload: ClientLoginPayload, request: Request = None):
         login_throttle.record_login_failure(payload.auth_id, client_ip)
         raise HTTPException(status_code=400, detail="Invalid username or password")
     login_throttle.record_login_success(payload.auth_id)
+    token = build_client_token(doc)
+    if response is not None and request is not None:
+        apply_session_cookie(response, request, token)
     return {
-        "access_token": build_client_token(doc),
+        "access_token": token,
         "token_type": "bearer",
         "client": client_public_view(doc),
     }
+
+@router.post("/client/auth/logout")
+def client_logout(response: Response = None):
+    """Clear the httpOnly session cookie for client sessions. Idempotent and
+    unauthenticated — signing out must work even when the token expired."""
+    if response is not None:
+        clear_session_cookie(response)
+    return {"ok": True}
+
 
 @router.get("/client/auth/status")
 def client_status(session: dict = Depends(get_client_session)):
@@ -168,21 +180,24 @@ def client_laundries(session: dict = Depends(get_client_session)):
     }
 
 @router.post("/client/auth/switch")
-def client_switch(payload: ClientSwitchPayload, session: dict = Depends(get_client_session)):
+def client_switch(payload: ClientSwitchPayload, session: dict = Depends(get_client_session), request: Request = None, response: Response = None):
     """Re-issue this session for another laundry the same login belongs to.
 
     The token is replaced, not widened: it still carries exactly one scope, so
     switching can never make two laundries readable at once.
     """
     doc = switch_client_laundry(session, payload.laundry_id)
+    token = build_client_token(doc)
+    if response is not None and request is not None:
+        apply_session_cookie(response, request, token)
     return {
-        "access_token": build_client_token(doc),
+        "access_token": token,
         "token_type": "bearer",
         "client": client_public_view(doc),
     }
 
 @router.post("/client/auth/refresh")
-def client_refresh_token(session: dict = Depends(get_client_session)):
+def client_refresh_token(session: dict = Depends(get_client_session), request: Request = None, response: Response = None):
     """Re-issue a hotel or shop token, re-reading the account's live state.
 
     switch_to() already loads the stored account for the session's current
@@ -191,8 +206,11 @@ def client_refresh_token(session: dict = Depends(get_client_session)):
     """
     scope = client_scope_of(session)
     doc = switch_client_laundry(session, scope["laundry_id"])
+    token = build_client_token(doc)
+    if response is not None and request is not None:
+        apply_session_cookie(response, request, token)
     return {
-        "access_token": build_client_token(doc),
+        "access_token": token,
         "token_type": "bearer",
         "client": client_public_view(doc),
     }

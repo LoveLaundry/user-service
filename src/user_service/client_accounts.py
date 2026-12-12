@@ -46,7 +46,7 @@ from typing import Any, Dict, List, Optional
 
 import bcrypt
 from bson import ObjectId
-from fastapi import HTTPException, Security
+from fastapi import HTTPException, Request
 
 # Import order is load-bearing, do not "tidy" it. ``auth_helper`` calls
 # ``load_dotenv()`` at import time, and ``config`` resolves MONGODB_MAIN_URI once
@@ -61,7 +61,7 @@ from .database.main_db import (
     shops_collection,
 )
 
-from .auth_helper import DISABLED_STATUSES, create_access_token, security, verify_token
+from .auth_helper import DISABLED_STATUSES, create_access_token, token_from_source, verify_token
 from .tenancy import _legacy_unstamped_allowed
 from .entity_memberships import ENTITY_ROLES, normalize_entity_id
 from .memberships import (
@@ -486,15 +486,21 @@ def public_view(doc: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def get_client_session(credentials=Security(security)) -> Dict[str, Any]:
+def get_client_session(request: Request) -> Dict[str, Any]:
     """FastAPI dependency: a verified **client** session.
 
     Reloads the account so a disabled hotel user loses access immediately
     instead of riding out the token's lifetime, exactly like ``get_current_user``
     does for staff. A staff token is rejected here, and a client token is
     rejected by ``get_current_user`` — the two session kinds never overlap.
+
+    The credential may arrive as a Bearer header or the httpOnly session
+    cookie set at client login.
     """
-    payload = verify_token(credentials.credentials)
+    token = token_from_source(request)
+    if not token:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    payload = verify_token(token)
     scope = payload.get("client_scope")
     if payload.get("token_kind") != "client" or not isinstance(scope, dict):
         raise HTTPException(status_code=403, detail="This endpoint requires a hotel account")

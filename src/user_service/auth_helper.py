@@ -6,7 +6,7 @@ reload, tenant-claim refresh, and role dependencies.
 """
 import os
 
-from fastapi import HTTPException, Security, status
+from fastapi import HTTPException, Request, Security, status
 
 from .ll_common import auth as _impl
 
@@ -14,6 +14,10 @@ JWT_SECRET = _impl.JWT_SECRET
 JWT_ALGORITHM = _impl.JWT_ALGORITHM
 security = _impl.security
 verify_token = _impl.verify_token
+token_from_request = _impl.token_from_request
+token_from_source = _impl.token_from_source
+apply_session_cookie = _impl.apply_session_cookie
+clear_session_cookie = _impl.clear_session_cookie
 
 # Access tokens are intentionally short-lived. Refresh sessions are opaque,
 # server-tracked credentials issued by auth_sessions.py.
@@ -57,14 +61,24 @@ def _fresh_user(auth_id: str):
             pass
 
 
-def get_current_user(credentials=Security(security)) -> dict:
-    """FastAPI dependency to validate JWT authorization header.
+def get_current_user(request: Request) -> dict:
+    """FastAPI dependency to validate the session token.
 
     The token is verified cryptographically, then the account is reloaded from
     the database so a disabled/deleted user loses access immediately — a token
     that was valid at login must not keep working until it expires.
+
+    The credential may arrive as an ``Authorization: Bearer`` header or in the
+    httpOnly ``ll_session`` cookie the login endpoints set; the header wins
+    when both are present.
     """
-    payload = verify_token(credentials.credentials)
+    token = token_from_source(request)
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated",
+        )
+    payload = verify_token(token)
 
     auth_id = payload.get("auth_id")
     if auth_id:

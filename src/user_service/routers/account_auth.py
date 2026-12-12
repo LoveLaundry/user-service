@@ -4,7 +4,8 @@ Split from `main.py`; shares router(s) from
 `account_common`.
 """
 import bcrypt
-from ..auth_helper import DISABLED_STATUSES, create_access_token, get_current_user
+from ..auth_helper import DISABLED_STATUSES, apply_session_cookie, clear_session_cookie, create_access_token, get_current_user
+from fastapi import Response
 from ..entity_memberships import build_entity_claims, effective_entity_memberships
 from ..memberships import build_claims, effective_memberships
 from ..repository import UserRepository
@@ -32,7 +33,7 @@ class LoginPayload(BaseModel):
     laundry_id: str | None = None
 
 @router.post("/auth/login")
-def login(payload: LoginPayload, repo: UserRepository = Depends(get_repository), request: Request = None):
+def login(payload: LoginPayload, repo: UserRepository = Depends(get_repository), request: Request = None, response: Response = None):
     client_ip = (request.client.host if request and request.client else "unknown")
     login_throttle.assert_login_allowed(payload.username, client_ip)
     user = repo.get_by_auth_id(payload.username)
@@ -126,6 +127,8 @@ def login(payload: LoginPayload, repo: UserRepository = Depends(get_repository),
 
     token = create_access_token(token_data)
     login_throttle.record_login_success(payload.username)
+    if response is not None and request is not None:
+        apply_session_cookie(response, request, token)
     return {
         "access_token": token,
         "token_type": "bearer",
@@ -139,7 +142,7 @@ class BootstrapPayload(BaseModel):
     email: str | None = None
 
 @router.post("/auth/bootstrap", response_model=AuthResponse, status_code=201)
-def bootstrap_first_admin(payload: BootstrapPayload, repo: UserRepository = Depends(get_repository)):
+def bootstrap_first_admin(payload: BootstrapPayload, repo: UserRepository = Depends(get_repository), request: Request = None, response: Response = None):
     """Create the first ADMIN on a fresh database and sign them in.
 
     Fail-closed: once any user exists the endpoint refuses (403), so it can
@@ -194,11 +197,23 @@ def bootstrap_first_admin(payload: BootstrapPayload, repo: UserRepository = Depe
     user_response["hotels"] = effective_entity_memberships(user, "hotels")
     user_response["shops"] = effective_entity_memberships(user, "shops")
     user_response["platform_admin"] = True
+    token = create_access_token(token_data)
+    if response is not None and request is not None:
+        apply_session_cookie(response, request, token)
     return {
-        "access_token": create_access_token(token_data),
+        "access_token": token,
         "token_type": "bearer",
         "user": user_response,
     }
+
+@router.post("/auth/logout")
+def logout(response: Response = None):
+    """Clear the httpOnly session cookie. Idempotent and unauthenticated —
+    signing out must work even when the token already expired."""
+    if response is not None:
+        clear_session_cookie(response)
+    return {"ok": True}
+
 
 @router.get("/auth/status")
 def auth_status(current_user: dict = Depends(get_current_user)):
@@ -214,6 +229,8 @@ def auth_status(current_user: dict = Depends(get_current_user)):
 def refresh_token(
     current_user: dict = Depends(get_current_user),
     repo: UserRepository = Depends(get_repository),
+    request: Request = None,
+    response: Response = None,
 ):
     """Re-issue a session token without re-entering the password.
 
@@ -241,5 +258,8 @@ def refresh_token(
         **build_entity_claims(user, "hotels", current_user.get("hotel_id")),
         **build_entity_claims(user, "shops", current_user.get("shop_id")),
     }
-    return {"access_token": create_access_token(token_data), "token_type": "bearer"}
+    token = create_access_token(token_data)
+    if response is not None and request is not None:
+        apply_session_cookie(response, request, token)
+    return {"access_token": token, "token_type": "bearer"}
 
