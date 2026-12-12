@@ -9,7 +9,10 @@ has tenant_id field on records when applicable).
 """
 from __future__ import annotations
 
+import logging
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 
 def _col():
@@ -28,7 +31,7 @@ def persist(entry: dict[str, Any]) -> None:
         _col().insert_one(doc)
     except Exception:
         # in-memory mirror still has it; never break admin paths on audit backend hiccup
-        pass
+        logger.exception("platform_admin_audit persist failed")
 
 
 def query(limit: int = 200) -> list[dict[str, Any]]:
@@ -42,4 +45,5 @@ def query(limit: int = 200) -> list[dict[str, Any]]:
         out.reverse()
         return out
     except Exception:
+        logger.exception("platform_admin_audit query failed")
         return []

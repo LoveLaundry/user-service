@@ -160,15 +160,15 @@ def shutdown_event():
     try:
         synchronization_service.stop_worker()
     except Exception:
-        pass
+        logger.warning("non-fatal error suppressed", exc_info=True)
     try:
         close_connections()
     except Exception:
-        pass
+        logger.warning("non-fatal error suppressed", exc_info=True)
     try:
         close_all()
     except Exception:
-        pass
+        logger.warning("non-fatal error suppressed", exc_info=True)
 
 
 @app.get("/")
@@ -264,7 +264,7 @@ def login(payload: LoginPayload, repo: UserRepository = Depends(get_repository))
         try:
             bcrypt.checkpw(payload.password.encode("utf-8"), _DUMMY_PASSWORD_HASH.encode("utf-8"))
         except ValueError:
-            pass
+            logger.debug("non-fatal error suppressed", exc_info=True)
         raise HTTPException(status_code=400, detail="Invalid username or password")
 
     pw_bytes = payload.password.encode("utf-8")
@@ -672,7 +672,7 @@ def create_user(
         try:
             laundry_target = resolve_laundry_id(current_user)
         except Exception:
-            pass
+            logger.warning("non-fatal error suppressed", exc_info=True)
 
     if laundry_target and role != "PLATFORM_ADMIN":
         slug = normalize_laundry_id(laundry_target)

@@ -7,6 +7,9 @@
 - pagination/timeouts/row caps; never concatenates request input into queries
 """
 from __future__ import annotations
+import logging
+
+logger = logging.getLogger(__name__)
 
 from typing import Any, Optional
 from bson import ObjectId
@@ -39,7 +42,7 @@ def _to_json_safe(value: Any, *, mask_sensitive_keys: bool = False, key: str = "
         if isinstance(value, (datetime, date)):
             return value.isoformat()
     except Exception:
-        pass
+        logger.warning("non-fatal error suppressed", exc_info=True)
     return value
 
 
@@ -79,7 +82,7 @@ class MongoDatabaseInspector(DatabaseInspector):
                         t = "array"
                     fields[k] = t
         except Exception:
-            pass
+            logger.warning("non-fatal error suppressed", exc_info=True)
         return fields
 
     # --- port ---

@@ -5,6 +5,9 @@ migration version per tenant. Credentials must be encrypted at rest (TODO: wire
 to crypto_helper/KMS) and never logged.
 """
 from __future__ import annotations
+import logging
+
+logger = logging.getLogger(__name__)
 
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -64,7 +67,7 @@ class ConnectionCache:
                 try:
                     close()
                 except Exception:
-                    pass
+                    logger.warning("non-fatal error suppressed", exc_info=True)
 
     def close_idle(self) -> None:
         # placeholder: real impl would track last_used timestamps

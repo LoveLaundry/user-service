@@ -9,6 +9,9 @@ separate from ``role_id``: the owner of a laundry is an ``ADMIN`` inside their
 own tenant and must not be able to create or enter other tenants.
 """
 from __future__ import annotations
+import logging
+
+logger = logging.getLogger(__name__)
 
 import os
 import re
@@ -500,7 +503,7 @@ def get_platform_hierarchy(
                     seen_link_ids.add(link_id)
                     link_docs.append(link)
         except Exception:
-            pass
+            logger.warning("non-fatal error suppressed", exc_info=True)
 
         try:
             coll = database[QUOTATIONS_COLLECTION]
@@ -534,7 +537,7 @@ def get_platform_hierarchy(
                     "updated_at": str(q.get("updated_at") or ""),
                 })
         except Exception:
-            pass
+            logger.warning("non-fatal error suppressed", exc_info=True)
 
     # Apply link state to the read model. An explicit unlink hides the legacy
     # field even though the stored quotation is never modified.

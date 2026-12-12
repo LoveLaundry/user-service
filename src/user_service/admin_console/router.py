@@ -7,6 +7,9 @@ SECURITY:
 - secrets masked; all access audited (append-only)
 """
 from __future__ import annotations
+import logging
+
+logger = logging.getLogger(__name__)
 
 import asyncio
 import json
@@ -114,7 +117,7 @@ def _mongo_inspector():
                 from .sql_inspector import SqlDatabaseInspector
                 return SqlDatabaseInspector(engine, id="postgres" if db_type == "postgres" else "mysql")
         except Exception:
-            pass
+            logger.warning("non-fatal error suppressed", exc_info=True)
     if db_type == "prisma":
         provider = (os.getenv("PRISMA_PROVIDER") or "postgresql").strip().lower()
         try:
@@ -124,7 +127,7 @@ def _mongo_inspector():
                 from .sql_inspector import SqlDatabaseInspector
                 return SqlDatabaseInspector(create_engine(url, pool_pre_ping=True), id=f"prisma-{provider}")
         except Exception:
-            pass
+            logger.warning("non-fatal error suppressed", exc_info=True)
     from ..database.main_db import _db
     from .mongo_inspector import MongoDatabaseInspector
     return MongoDatabaseInspector(_db, id="mongodb")
@@ -582,13 +585,13 @@ def _iso(value: Any) -> str | None:
         if isinstance(value, datetime):
             return value.isoformat()
     except Exception:
-        pass
+        logger.warning("non-fatal error suppressed", exc_info=True)
     try:
         from datetime import datetime as _dt
         if isinstance(value, _dt):
             return value.isoformat()
     except Exception:
-        pass
+        logger.warning("non-fatal error suppressed", exc_info=True)
     return str(value)
 
 

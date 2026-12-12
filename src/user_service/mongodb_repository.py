@@ -1,3 +1,4 @@
+import logging
 from .app_time import UTC
 from datetime import datetime
 from typing import List, Optional, Dict, Any
@@ -15,11 +16,13 @@ def _audit_change(action: str, entity: str, entity_id: str | None, tenant_id: st
         ctx = tenant_context.current()
         record(action, admin_id=(ctx.actor_id if ctx else None), ip=None, entity=entity, entity_id=entity_id, tenant_id=tenant_id, meta=meta or {})
     except Exception:
-        pass
+        logger.exception("audit change hook failed")
 from .crypto_helper import encrypt_dict, decrypt_dict, get_search_token
 from .database.main_db import users_collection
 from .repositories.main_repository import bump_version, enqueue_delete, enqueue_sync
 from .services.verification_service import attach_verification_to
+
+logger = logging.getLogger(__name__)
 
 USERS_COLLECTION = "users"
 SENSITIVE_FIELDS = ["mobile_number", "email", "bio_data", "user_dp"]
@@ -76,7 +79,7 @@ class MongoDBUserRepository(BaseTenantRepository, UserRepository):
                 serialized = self._serialize_document(doc)
                 results.append(attach_verification_to("user", doc["_id"], serialized))
             except ValueError:
-                pass
+                logger.debug("skipping unserializable user document", exc_info=True)
         return results
 
     def get_by_id(self, user_id: str) -> Optional[Dict[str, Any]]:

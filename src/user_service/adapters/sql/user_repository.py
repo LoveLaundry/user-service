@@ -8,6 +8,9 @@ NOTE: This wraps the existing SQL model/table shape. Full schema migration to
 ULID string IDs + laundry_id non-null is handled by migration files.
 """
 from __future__ import annotations
+import logging
+
+logger = logging.getLogger(__name__)
 
 from typing import Any, Dict, List, Optional
 
@@ -105,7 +108,7 @@ class SqlUserRepository(BaseTenantRepository, UserRepository):
         except HTTPException:
             raise
         except Exception:
-            pass
+            logger.warning("non-fatal error suppressed", exc_info=True)
         user = User(
             user_name=data["user_name"],
             bio_data=data.get("bio_data"),

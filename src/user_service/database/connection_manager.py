@@ -13,6 +13,9 @@ Roles:
 """
 
 from __future__ import annotations
+import logging
+
+logger = logging.getLogger(__name__)
 
 from pymongo import MongoClient
 
@@ -82,6 +85,6 @@ def close_all() -> None:
         try:
             client.close()
         except Exception:
-            pass
+            logger.warning("non-fatal error suppressed", exc_info=True)
     _clients.clear()
     _databases.clear()

@@ -5,6 +5,9 @@
 - secrets are NEVER returned, logged, or embedded in error messages
 """
 from __future__ import annotations
+import logging
+
+logger = logging.getLogger(__name__)
 
 from datetime import datetime, timezone
 import os
@@ -125,7 +128,7 @@ def clear_admin_recovery_codes(admin_id: str) -> None:
     try:
         _recovery_col().delete_one({"_id": admin_id})
     except Exception:
-        pass
+        logger.warning("non-fatal error suppressed", exc_info=True)
 
 
 def recovery_codes_expiry(admin_id: str, *, warn_within_days: float | None = None) -> dict[str, Any]:
@@ -185,7 +188,7 @@ def reset_admin_totp(admin_id: str) -> None:
     try:
         _col().delete_one({"_id": admin_id})
     except Exception:
-        pass
+        logger.warning("non-fatal error suppressed", exc_info=True)
 
 
 def verify_admin_totp(admin_id: str, code: str) -> bool:

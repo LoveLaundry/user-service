@@ -6,8 +6,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, asdict
 from datetime import datetime, timezone
+import logging
 from typing import Any, Optional
 import threading
+
+logger = logging.getLogger(__name__)
 
 _lock = threading.Lock()
 _AUDIT: list[dict[str, Any]] = []
@@ -85,18 +88,24 @@ def record(action: str, *, admin_id: str | None, ip: str | None, **fields: Any) 
         _AUDIT.append(entry)
         _EVENTS.append(entry)
         del _EVENTS[:-MAX_EVENTS]
-    # Persistent append-only audit (best-effort; in-memory mirror always kept).
+    # Persistent append-only audit + alerts run off the request path: the
+    # in-memory mirror above is the bounded fallback, Mongo is the primary
+    # store, and a backend hiccup must never block or break admin requests.
+    threading.Thread(target=_post_write, args=(entry,), daemon=True).start()
+    return entry
+
+
+def _post_write(entry: dict[str, Any]) -> None:
     try:
         from .mongo_audit import persist
         persist(entry)
     except Exception:
-        pass
+        logger.exception("admin audit persist failed")
     try:
         from .alerts import send_alert
         send_alert(entry)
     except Exception:
-        pass
-    return entry
+        logger.exception("admin audit alert dispatch failed")
 
 
 def list_audit(limit: int = 200) -> list[dict[str, Any]]:
@@ -107,7 +116,7 @@ def list_audit(limit: int = 200) -> list[dict[str, Any]]:
         if rows:
             return rows
     except Exception:
-        pass
+        logger.exception("admin audit query failed; using in-memory mirror")
     with _lock:
         return list(_AUDIT[-limit:])
 
