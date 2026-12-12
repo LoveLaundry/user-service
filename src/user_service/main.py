@@ -181,9 +181,6 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
     return JSONResponse(status_code=500, content={"detail": "Internal server error"})
 
 
-from .routers.laundries import router as laundries_router  # noqa: E402
-from .routers.hotels import router as hotels_router  # noqa: E402
-from .routers.shops import router as shops_router  # noqa: E402
 app.include_router(laundries_router)
 
 # Platform admin console (Phase 9) - disabled unless ADMIN_CONSOLE_ENABLED=true
