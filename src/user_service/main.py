@@ -5,6 +5,7 @@ from fastapi.responses import JSONResponse
 from pydantic import AliasChoices, BaseModel, Field
 import bcrypt
 import base64
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
 from .config import DB_TYPE, DatabaseType
@@ -98,7 +99,42 @@ if SENTRY_DSN:
         traces_sample_rate=0.1,
     )
 
-app = FastAPI(title="User Service", version="1.0.0")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Startup: create schema/indexes and launch the sync worker; shutdown:
+    stop the worker and close connections."""
+    try:
+        if DB_TYPE in (DatabaseType.POSTGRESQL, DatabaseType.SQLITE):
+            from .database import Base, engine
+
+            if engine:
+                await asyncio.to_thread(Base.metadata.create_all, bind=engine)
+        else:
+            await asyncio.to_thread(ensure_indexes)
+    except Exception:
+        logger.exception("Failed to initialize database schema on startup")
+
+    if not ON_VERCEL:
+        try:
+            synchronization_service.start_worker()
+        except Exception:
+            logger.exception("Failed to start sync worker")
+    yield
+    try:
+        await asyncio.to_thread(synchronization_service.stop_worker)
+    except Exception:
+        logger.warning("non-fatal error suppressed", exc_info=True)
+    try:
+        await asyncio.to_thread(close_connections)
+    except Exception:
+        logger.warning("non-fatal error suppressed", exc_info=True)
+    try:
+        await asyncio.to_thread(close_all)
+    except Exception:
+        logger.warning("non-fatal error suppressed", exc_info=True)
+
+
+app = FastAPI(lifespan=lifespan, title="User Service", version="1.0.0")
 
 
 @app.middleware("http")
@@ -134,41 +170,6 @@ except Exception:
 app.include_router(hotels_router)
 app.include_router(shops_router)
 app.include_router(admin_database_router)
-
-
-@app.on_event("startup")
-def startup_event():
-    try:
-        if DB_TYPE in (DatabaseType.POSTGRESQL, DatabaseType.SQLITE):
-            from .database import Base, engine
-            if engine:
-                Base.metadata.create_all(bind=engine)
-        else:
-            ensure_indexes()
-    except Exception:
-        logger.exception("Failed to initialize database schema on startup")
-
-    if not ON_VERCEL:
-        try:
-            synchronization_service.start_worker()
-        except Exception:
-            logger.exception("Failed to start sync worker")
-
-
-@app.on_event("shutdown")
-def shutdown_event():
-    try:
-        synchronization_service.stop_worker()
-    except Exception:
-        logger.warning("non-fatal error suppressed", exc_info=True)
-    try:
-        close_connections()
-    except Exception:
-        logger.warning("non-fatal error suppressed", exc_info=True)
-    try:
-        close_all()
-    except Exception:
-        logger.warning("non-fatal error suppressed", exc_info=True)
 
 
 @app.get("/")
