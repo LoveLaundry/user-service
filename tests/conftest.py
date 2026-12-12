@@ -34,6 +34,15 @@ COLLECTION_NAMES = [
     "hotels_collection",
     "shops_collection",
     "client_accounts_collection",
+    # Control-plane collections reached lazily via ``main_db._db.get_collection``
+    # (admin audit, MFA, outbox, refresh sessions, route overrides). Without
+    # these, admin-console code paths in tests wrote to the real cluster.
+    "platform_admin_audit",
+    "platform_admin_mfa",
+    "platform_admin_mfa_recovery",
+    "platform_admin_outbox",
+    "auth_refresh_sessions",
+    "route_access_overrides",
 ]
 
 # Modules whose module-level collection bindings must point at the mock.
@@ -93,6 +102,14 @@ def mocked_db(mock_client):
         setattr(secondary_db, name, coll)
         setattr(local_db, name, coll)
 
+    # Modules like admin_console.mongo_audit / mfa resolve collections lazily
+    # through ``from ..database.main_db import _db`` at call time, bypassing
+    # the per-collection patching above. Point every role's ``_db`` at the
+    # mock so those lookups can never reach a real cluster.
+    setattr(main_db, "_db", db)
+    setattr(secondary_db, "_db", db)
+    setattr(local_db, "_db", db)
+
     for module_name in DEPENDENT_MODULES:
         importlib.reload(importlib.import_module(module_name))
 
@@ -122,6 +139,25 @@ def _assert_no_live_clients() -> None:
             f"[{'; '.join(leaked)}]. Tests would mutate a real database. "
             "Add the owning module to DEPENDENT_MODULES."
         )
+
+    # The lazy ``_db.get_collection(...)`` path must also be mocked: admin
+    # audit/MFA/inspector code reaches collections through it at call time.
+    import user_service.database.main_db as main_db
+    import user_service.database.secondary_db as secondary_db
+    import user_service.database.local_db as local_db
+
+    for label, module in (
+        ("main_db", main_db),
+        ("secondary_db", secondary_db),
+        ("local_db", local_db),
+    ):
+        db_name = getattr(getattr(module, "_db", None), "name", None)
+        if db_name != MOCK_DB_NAME:
+            pytest.fail(
+                f"Refusing to run: {label}._db points at '{db_name}', not the "
+                f"mongomock database '{MOCK_DB_NAME}'. Tests would mutate a "
+                "real database through lazy get_collection lookups."
+            )
 
 
 @pytest.fixture(autouse=True)
