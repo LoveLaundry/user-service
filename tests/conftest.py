@@ -22,6 +22,7 @@ for _k in ("MONGODB_MAIN_URI", "MONGODB_SECONDARY_URI", "MONGODB_LOCAL_URI"):
     os.environ.setdefault(_k, "mongodb://localhost:27017")
 os.environ.setdefault("JWT_SECRET", "test-secret-not-a-real-credential")
 os.environ.setdefault("MASTER_KEY", "test-master-key-not-real")
+os.environ.setdefault("RATE_LIMIT_STORE", "memory")
 
 MOCK_DB_NAME = "mock_user"
 
@@ -34,6 +35,7 @@ COLLECTION_NAMES = [
     "hotels_collection",
     "shops_collection",
     "client_accounts_collection",
+    "rate_limit_counters_collection",
     # Control-plane collections reached lazily via ``main_db._db.get_collection``
     # (admin audit, MFA, outbox, refresh sessions, route overrides). Without
     # these, admin-console code paths in tests wrote to the real cluster.

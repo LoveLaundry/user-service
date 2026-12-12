@@ -32,12 +32,15 @@ sync_logs_collection: Collection = _db.get_collection("sync_logs")
 
 # Admin-managed route access overrides per role
 route_access_overrides_collection: Collection = _db.get_collection("route_access_overrides")
+# Shared rate-limit/login-throttle counters (infra, not tenant data).
+rate_limit_counters_collection: Collection = _db.get_collection("rate_limit_counters")
 
 
 def ensure_indexes():
     """Create all required indexes on the MAIN database."""
     # Users indexes
     users_collection.create_index("user_name")
+    rate_limit_counters_collection.create_index("expire_at", expireAfterSeconds=0)
     users_collection.create_index("auth_id", unique=True)
     users_collection.create_index("email_search", unique=True, sparse=True)
     users_collection.create_index("mobile_number_search", sparse=True)

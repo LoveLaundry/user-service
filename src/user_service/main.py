@@ -67,7 +67,7 @@ from .routers.admin_database import router as admin_database_router
 from .routers.laundries import router as laundries_router
 from .routers.hotels import router as hotels_router
 from .routers.shops import router as shops_router
-from .services import synchronization_service
+from .services import login_throttle, synchronization_service
 from .tenancy import resolve_laundry_id
 
 
@@ -251,7 +251,9 @@ def _is_blocked(user: dict) -> bool:
 
 
 @app.post("/auth/login")
-def login(payload: LoginPayload, repo: UserRepository = Depends(get_repository)):
+def login(payload: LoginPayload, repo: UserRepository = Depends(get_repository), request: Request = None):
+    client_ip = (request.client.host if request and request.client else "unknown")
+    login_throttle.assert_login_allowed(payload.username, client_ip)
     user = repo.get_by_auth_id(payload.username)
     if not user:
         try:
@@ -265,6 +267,7 @@ def login(payload: LoginPayload, repo: UserRepository = Depends(get_repository))
             bcrypt.checkpw(payload.password.encode("utf-8"), _DUMMY_PASSWORD_HASH.encode("utf-8"))
         except ValueError:
             logger.debug("non-fatal error suppressed", exc_info=True)
+        login_throttle.record_login_failure(payload.username, client_ip)
         raise HTTPException(status_code=400, detail="Invalid username or password")
 
     pw_bytes = payload.password.encode("utf-8")
@@ -274,6 +277,7 @@ def login(payload: LoginPayload, repo: UserRepository = Depends(get_repository))
         if not bcrypt.checkpw(pw_bytes, hash_bytes):
             raise ValueError("Hash mismatch")
     except ValueError:
+        login_throttle.record_login_failure(payload.username, client_ip)
         raise HTTPException(status_code=400, detail="Invalid username or password")
 
     if _is_blocked(user):
@@ -344,6 +348,7 @@ def login(payload: LoginPayload, repo: UserRepository = Depends(get_repository))
     ).upper() == "PLATFORM_ADMIN"
 
     token = create_access_token(token_data)
+    login_throttle.record_login_success(payload.username)
     return {
         "access_token": token,
         "token_type": "bearer",
@@ -1387,13 +1392,17 @@ class ClientStatusPayload(BaseModel):
 
 
 @app.post("/client/auth/login")
-def client_login(payload: ClientLoginPayload):
+def client_login(payload: ClientLoginPayload, request: Request = None):
     """Sign in a hotel user. Same generic error for unknown and wrong password."""
+    client_ip = (request.client.host if request and request.client else "unknown")
+    login_throttle.assert_login_allowed(payload.auth_id, client_ip)
     doc = authenticate_client(
         payload.auth_id, payload.password, payload.laundry_id, payload.client_type
     )
     if not doc:
+        login_throttle.record_login_failure(payload.auth_id, client_ip)
         raise HTTPException(status_code=400, detail="Invalid username or password")
+    login_throttle.record_login_success(payload.auth_id)
     return {
         "access_token": build_client_token(doc),
         "token_type": "bearer",
