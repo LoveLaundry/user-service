@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 import bcrypt
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from ...base_tenant_repository import BaseTenantRepository
