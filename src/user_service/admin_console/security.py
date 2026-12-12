@@ -16,7 +16,7 @@ import os
 import struct
 import threading
 import time
-from typing import Any, Callable, TypeVar
+from typing import TypeVar
 
 from fastapi import HTTPException, Request
 

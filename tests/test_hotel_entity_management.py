@@ -8,7 +8,6 @@ Verifies that:
 - Hotel entity associations are immutable
 """
 import pytest
-from bson import ObjectId
 from fastapi.testclient import TestClient
 
 from user_service.auth_helper import create_access_token

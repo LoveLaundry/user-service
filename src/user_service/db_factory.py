@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any
 
 from .db_config import DbConfig, load_db_config
 
@@ -34,7 +34,6 @@ def create_database(env: dict[str, str] | None = None) -> DatabaseBundle:
     db_type = cfg.db_type
 
     if db_type == "mongodb":
-        from .database.main_db import users_collection
         from .mongodb_repository import MongoDBUserRepository
         from .adapters.mongo.unit_of_work import MongoUnitOfWork
         from .database.connection_manager import get_client, get_database

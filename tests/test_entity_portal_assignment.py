@@ -89,7 +89,7 @@ def test_hotel_assignment_creates_portal_login(mocked_db):
     _seed_laundry(mocked_db)
     _seed_entity(mocked_db, "hotels", "grand-hotel", "Grand Hotel")
     _, token = _seed_platform_admin(mocked_db)
-    staff_id = _seed_staff_user(mocked_db, "hotel.manager")
+    _seed_staff_user(mocked_db, "hotel.manager")
 
     response = client.post(
         "/hotels/grand-hotel/members",

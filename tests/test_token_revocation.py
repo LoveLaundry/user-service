@@ -5,7 +5,6 @@ issued before an admin disabled the account kept working for up to 24h. This
 tests that the very next authenticated request is rejected after the status
 turns disabled, and that a deleted account is likewise rejected.
 """
-import pytest
 
 
 def _app():
@@ -33,8 +32,8 @@ def test_disabled_user_loses_access_to_already_issued_tokens(mocked_db):
     from user_service.mongodb_repository import MongoDBUserRepository
 
     repo = MongoDBUserRepository()
-    admin = _create_user(repo, user_name="Admin", auth_id="auth-admin",
-                         role_id="ADMIN", email="admin@example.com", mobile_number="0770000000")
+    _create_user(repo, user_name="Admin", auth_id="auth-admin",
+                role_id="ADMIN", email="admin@example.com", mobile_number="0770000000")
     staff = _create_user(repo)
 
     client = TestClient(_app())

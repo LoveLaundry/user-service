@@ -260,8 +260,8 @@ def main():
         print("DRY-RUN SUMMARY")
         print("=" * 60)
         print(f"Would create {len(hotel_names)} hotel entities")
-        print(f"Would associate client accounts with hotel_id")
-        print(f"Would backfill operational records with hotel_id")
+        print("Would associate client accounts with hotel_id")
+        print("Would backfill operational records with hotel_id")
         print("\nTo execute the migration, run without --dry-run flag:")
         print("  python migrate_hotels_to_entities.py")
         return

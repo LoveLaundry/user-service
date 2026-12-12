@@ -12,9 +12,8 @@ from typing import Any, Optional
 from sqlalchemy import inspect, select, func
 from sqlalchemy.sql import table as sa_table
 
-from .audit import SENSITIVE_PATTERNS
 from .inspector import DatabaseInspector
-from .mongo_inspector import MASK, _is_sensitive_key, _to_json_safe
+from .mongo_inspector import MASK, _is_sensitive_key
 
 MAX_LIMIT = 100
 

@@ -241,7 +241,7 @@ def create_laundry(payload: LaundryCreate, admin: dict = Depends(require_platfor
     # Provision tenant database/placement (database_per_tenant). Best-effort:
     # registry row is source of truth; provisioning is idempotent and can be retried.
     try:
-        from ..control_plane import provision_tenant_db, TenantRegistry, TenantPlacement
+        from ..control_plane import provision_tenant_db
         from ..db_config import load_db_config
         cfg = load_db_config()
         prov = provision_tenant_db(slug, cfg.db_type)

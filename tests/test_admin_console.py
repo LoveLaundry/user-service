@@ -1,6 +1,5 @@
 import os
 from fastapi.testclient import TestClient
-import pytest
 
 os.environ.setdefault("JWT_SECRET", "test-only-jwt-secret")
 os.environ.setdefault("MASTER_KEY", "test-only-master-key")

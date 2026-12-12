@@ -16,7 +16,6 @@ from .auth_helper import (
     create_access_token,
     get_current_user,
     is_platform_admin,
-    require_platform_admin,
     require_role,
 )
 from .schemas import (
@@ -303,10 +302,6 @@ def login(payload: LoginPayload, repo: UserRepository = Depends(get_repository),
     # Platform administrator is an explicit privilege. Do not auto-promote
     # tenant ADMIN accounts; that breaks organisation boundaries.
 
-    entity_only_roles = {
-        "HOTEL_ADMIN", "HOTEL_MANAGER", "HOTEL_STAFF",
-        "SHOP_ADMIN", "SHOP_MANAGER", "SHOP_STAFF",
-    }
     is_platform = bool(user.get("platform_admin")) or str(role).upper() == "PLATFORM_ADMIN"
     laundry_claims = build_claims(user, payload.laundry_id)
     hotel_claims = build_entity_claims(user, "hotels")

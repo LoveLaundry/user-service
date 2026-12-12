@@ -4,7 +4,6 @@ Never stores secrets. Admins cannot edit/delete entries through API.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, asdict
 from datetime import datetime, timezone
 import logging
 from typing import Any, Optional

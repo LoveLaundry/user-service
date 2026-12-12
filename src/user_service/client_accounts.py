@@ -66,8 +66,6 @@ from .tenancy import _legacy_unstamped_allowed
 from .entity_memberships import ENTITY_ROLES, normalize_entity_id
 from .memberships import (
     ACTIVE,
-    ARCHIVED,
-    SUSPENDED,
     VALID_STATUSES,
     historical_laundry_id,
     normalize_laundry_id,

@@ -10,10 +10,9 @@ manage their own shop's operations, not other shops.
 """
 from __future__ import annotations
 
-import os
 import re
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field

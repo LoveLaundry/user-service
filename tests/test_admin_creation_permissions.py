@@ -1,6 +1,5 @@
 """Tests ensuring laundry admins, shops admins, and hotels admin can ONLY be created by the platform admin."""
 import pytest
-from bson import ObjectId
 from fastapi.testclient import TestClient
 
 from user_service.auth_helper import create_access_token
