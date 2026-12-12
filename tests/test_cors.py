@@ -9,6 +9,7 @@ CORSMiddleware, so a 429 short-circuited before any CORS header was written and
 the browser reported a rate limit as a CORS failure. Because Starlette runs the
 most recently added middleware first, CORS has to be added last.
 """
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -63,3 +64,46 @@ def test_production_origin_is_in_the_default_allowlist():
     from user_service.main import ALLOWED_ORIGINS
 
     assert PRODUCTION_ORIGIN in ALLOWED_ORIGINS
+
+
+# ── resolve_origins() contract (Phase 2.10) ──────────────────────────────────
+
+_ENV_VARS = ("ALLOWED_ORIGINS", "CORS_ORIGINS", "ENVIRONMENT", "APP_ENV", "DEBUG")
+
+
+@pytest.fixture(autouse=True)
+def _clean_cors_env(monkeypatch):
+    for name in _ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_resolve_origins_default_has_no_localhost():
+    from user_service.security import resolve_origins
+
+    origins = resolve_origins()
+    assert PRODUCTION_ORIGIN in origins
+    assert not any(o.startswith("http://localhost") for o in origins)
+
+
+def test_resolve_origins_env_overrides_defaults(monkeypatch):
+    from user_service.security import resolve_origins
+
+    monkeypatch.setenv("ALLOWED_ORIGINS", "https://example.com,*, https://two.example.com")
+    assert resolve_origins() == ["https://example.com", "https://two.example.com"]
+
+
+def test_resolve_origins_dev_adds_localhost(monkeypatch):
+    from user_service.security import resolve_origins
+
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    origins = resolve_origins()
+    assert "http://localhost:5173" in origins
+    assert PRODUCTION_ORIGIN in origins
+
+
+def test_resolve_origins_production_excludes_localhost(monkeypatch):
+    from user_service.security import resolve_origins
+
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    origins = resolve_origins()
+    assert not any(o.startswith("http://localhost") for o in origins)

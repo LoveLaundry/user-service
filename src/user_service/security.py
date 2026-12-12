@@ -23,37 +23,25 @@ from starlette.middleware.base import BaseHTTPMiddleware
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
-# Known production frontend origins. Mirrors the safe defaults in main.py so the
-# API is never wide-open ("*") yet never fully locked down if CORS_ORIGINS is
-# not injected by the platform.
-DEFAULT_ALLOWED_ORIGINS = [
+# Canonical production frontend origins. Localhost origins are only allowed
+# outside production (ENVIRONMENT/APP_ENV=development|dev|local|test or DEBUG).
+PRODUCTION_ALLOWED_ORIGINS = [
     "https://lovelaundry-manager.vercel.app",
     "https://system-lovelaundry-lk.vercel.app",
     "https://lovelaundry-shop-app.vercel.app",
+    "https://shop.lovelaundry.lk",
+    "https://hotel.lovelaundry.lk",
+    "https://linen.lovelaundry.lk",
     "https://hotels-manager-amber.vercel.app",
     "https://hotels-manager.vercel.app",
     "https://shops-manager.vercel.app",
-    "http://localhost",
-    "http://localhost:3000",
-    "http://localhost:5173",
-    "http://localhost:5174",
-    "http://localhost:5175",
-    "http://localhost:5176",
-    "http://127.0.0.1:5173",
-    "http://localhost:8101",
-    "http://127.0.0.1:8101",
-    "http://localhost:8820",
-    "http://127.0.0.1:8820",
+    "https://public.lovelaundry.lk",
+]
 
-    "https://system-lovelaundry-lk.vercel.app",
-    "http://localhost:5173",
-    "http://localhost:3000",
-    "https://lovelaundry-manager.vercel.app",
-    "https://lovelaundry-shop-app.vercel.app",
-    "https://hotels-manager-amber.vercel.app",
-    "https://hotels-manager.vercel.app",
-    "https://shops-manager.vercel.app",
+LOCAL_DEV_ORIGINS = [
     "http://localhost",
+    "http://localhost:3000",
+    "http://localhost:5173",
     "http://localhost:5174",
     "http://localhost:5175",
     "http://localhost:5176",
@@ -63,6 +51,14 @@ DEFAULT_ALLOWED_ORIGINS = [
     "http://localhost:8820",
     "http://127.0.0.1:8820",
 ]
+
+_DEV_ENVIRONMENTS = {"development", "dev", "local", "test"}
+
+
+def _is_dev_environment() -> bool:
+    env = (os.getenv("ENVIRONMENT") or os.getenv("APP_ENV") or "").strip().lower()
+    debug = os.getenv("DEBUG", "").strip().lower() in {"1", "true", "yes"}
+    return env in _DEV_ENVIRONMENTS or debug
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -209,13 +205,16 @@ def _generate_req_id() -> str:
     return hashlib.sha256(uuid.uuid4().bytes).hexdigest()[:16]
 
 
-def _resolve_origins() -> list[str]:
-    # Honor both env names: the platform injects ALLOWED_ORIGINS while local
-    # tooling historically used CORS_ORIGINS. main.py computes the same
-    # ALLOWED_ORIGINS list from ALLOWED_ORIGINS — merging keeps both in effect.
+def resolve_origins() -> list[str]:
+    """Single source of truth for the CORS allowlist.
+
+    An explicit ``ALLOWED_ORIGINS``/``CORS_ORIGINS`` env var (CSV) overrides the
+    built-in defaults entirely; a literal "*" is never accepted. Localhost dev
+    origins are appended only outside production.
+    """
     raw = ",".join(
         part
-        for part in (os.getenv("CORS_ORIGINS", ""), os.getenv("ALLOWED_ORIGINS", ""))
+        for part in (os.getenv("ALLOWED_ORIGINS", ""), os.getenv("CORS_ORIGINS", ""))
         if part.strip()
     )
     configured = [
@@ -223,14 +222,19 @@ def _resolve_origins() -> list[str]:
         for o in raw.split(",")
         if o.strip() and o.strip() != "*"
     ]
-    return list(dict.fromkeys(configured + list(DEFAULT_ALLOWED_ORIGINS)))
+    if configured:
+        return list(dict.fromkeys(configured))
+    origins = list(PRODUCTION_ALLOWED_ORIGINS)
+    if _is_dev_environment():
+        origins += [o for o in LOCAL_DEV_ORIGINS if o not in origins]
+    return origins
 
 
 def apply_security(app: FastAPI, rate_limit: int = 300) -> None:
     """Mount CORS, security headers, and rate limiting on the FastAPI app."""
     from fastapi.middleware.cors import CORSMiddleware
 
-    origins = _resolve_origins()
+    origins = resolve_origins()
     # Order matters: Starlette runs the most recently added middleware first.
     # CORS is added LAST so it wraps the rate limiter and the security headers —
     # otherwise a 429 short-circuits before CORS and the browser reports the

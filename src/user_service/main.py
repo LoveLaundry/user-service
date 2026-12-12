@@ -79,74 +79,14 @@ import sentry_sdk
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# Known production frontend origins. Used as a safe default so the API is never
-# wide-open ("*") yet never fully locked down (which would break the live app if
-# the ALLOWED_ORIGINS env var is not injected by the platform).
-DEFAULT_ALLOWED_ORIGINS = [
-    "https://lovelaundry-manager.vercel.app",
-    "https://system-lovelaundry-lk.vercel.app",
-    "https://lovelaundry-shop-app.vercel.app",
-    "https://shop.lovelaundry.lk",
-    "https://hotel.lovelaundry.lk",
-    "https://linen.lovelaundry.lk",
-    "https://hotels-manager-amber.vercel.app",
-    "https://hotels-manager.vercel.app",
-    "https://shops-manager.vercel.app",
-    "http://localhost",
-    "http://localhost:3000",
-    "http://localhost:5173",
-    "http://localhost:5174",
-    "http://localhost:5175",
-    "http://localhost:5176",
-    "http://127.0.0.1:5173",
-    "http://localhost:8101",
-    "http://127.0.0.1:8101",
-    "http://localhost:8820",
-    "http://127.0.0.1:8820",
+# CORS allowlist — resolved by user_service.security.resolve_origins()
+# (ALLOWED_ORIGINS/CORS_ORIGINS env override > prod defaults; localhost only
+# outside production). Kept as a module-level name for tests/diagnostics.
+from .security import resolve_origins  # noqa: E402
 
-    "https://system-lovelaundry-lk.vercel.app",
-    "http://localhost:5173",
-    "http://localhost:3000",
-    "https://lovelaundry-manager.vercel.app",
-    "https://lovelaundry-shop-app.vercel.app",
-    "https://shop.lovelaundry.lk",
-    "https://hotel.lovelaundry.lk",
-    "https://linen.lovelaundry.lk",
-    "https://hotels-manager-amber.vercel.app",
-    "https://hotels-manager.vercel.app",
-    "https://shops-manager.vercel.app",
-    "http://localhost",
-    "http://localhost:5174",
-    "http://localhost:5175",
-    "http://localhost:5176",
-    "http://127.0.0.1:5173",
-    "http://localhost:8101",
-    "http://127.0.0.1:8101",
-    "http://localhost:8820",
-    "http://127.0.0.1:8820",
-]
-
-# CORS configuration - prefer the platform-provided allowlist; otherwise use the
-# known-good production origins. Never fall back to "*".
-try:
-    ALLOWED_ORIGINS_ENV = os.getenv("ALLOWED_ORIGINS", "")
-    # Always keep the known-good production origins in the allowlist, and never
-    # accept a literal "*" (Starlette refuses "*" when credentials are enabled).
-    # This way a missing or misconfigured ALLOWED_ORIGINS env can never lock out
-    # the live frontend.
-    configured = [
-        o.strip()
-        for o in ALLOWED_ORIGINS_ENV.split(",")
-        if o.strip() and o.strip() != "*"
-    ]
-    ALLOWED_ORIGINS = list(dict.fromkeys(configured + list(DEFAULT_ALLOWED_ORIGINS)))
-    ALLOW_CREDENTIALS = True
-
-    logger.info(f"CORS configured with origins: {ALLOWED_ORIGINS}, credentials: {ALLOW_CREDENTIALS}")
-except Exception as e:
-    logger.warning(f"CORS configuration failed, using safe default: {e}")
-    ALLOWED_ORIGINS = list(DEFAULT_ALLOWED_ORIGINS)
-    ALLOW_CREDENTIALS = True
+ALLOWED_ORIGINS = resolve_origins()
+ALLOW_CREDENTIALS = True
+logger.info(f"CORS configured with origins: {ALLOWED_ORIGINS}, credentials: {ALLOW_CREDENTIALS}")
 
 ON_VERCEL = os.getenv("VERCEL") == "1"
 
