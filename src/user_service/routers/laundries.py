@@ -30,6 +30,7 @@ from ..database.main_db import (
     shops_collection,
     users_collection,
 )
+from ..tenancy import _legacy_unstamped_allowed
 from ..memberships import (
     ACTIVE,
     VALID_STATUSES,
@@ -463,6 +464,7 @@ def switch_laundry(
 def get_platform_hierarchy(
     current_user: dict = Depends(require_platform_admin),
 ):
+    legacy_unstamped = _legacy_unstamped_allowed()
     """Retrieve full platform hierarchy: Platform Admin -> Laundries -> Hotels, Shops, Users, Quotations."""
     laundries_docs = list(laundries_collection.find())
     hotels_docs = list(hotels_collection.find())
@@ -531,7 +533,7 @@ def get_platform_hierarchy(
                     "tag": q.get("tag", "shop"),
                     "hotel_id": q.get("hotel_id"),
                     "shop_id": q.get("shop_id"),
-                    "laundry_id": q.get("laundry_id") or "lovelaundry",
+                    "laundry_id": q.get("laundry_id") or ("lovelaundry" if legacy_unstamped else ""),
                     "items_count": len(line_items) if isinstance(line_items, list) else 0,
                     "created_at": str(q.get("created_at") or ""),
                     "updated_at": str(q.get("updated_at") or ""),
@@ -544,7 +546,7 @@ def get_platform_hierarchy(
     link_states: dict[tuple[str, str], str | None] = {}
     for link in link_docs:
         key = (
-            str(link.get("laundry_id") or "lovelaundry"),
+            str(link.get("laundry_id") or ("lovelaundry" if legacy_unstamped else "")),
             str(link.get("quotation_id") or ""),
         )
         if not key[1]:
@@ -554,7 +556,7 @@ def get_platform_hierarchy(
         else:
             link_states.setdefault(key, None)
     for quotation in quotations_list:
-        key = (str(quotation.get("laundry_id") or "lovelaundry"), str(quotation.get("id")))
+        key = (str(quotation.get("laundry_id") or ("lovelaundry" if legacy_unstamped else "")), str(quotation.get("id")))
         if key in link_states:
             quotation["hotel_id"] = link_states[key]
 
@@ -570,13 +572,13 @@ def get_platform_hierarchy(
 
     laundries_res = []
     for l_doc in laundries_docs:
-        lid = l_doc.get("laundry_id") or "lovelaundry"
+        lid = l_doc.get("laundry_id") or ("lovelaundry" if legacy_unstamped else "")
 
         # Hotels under this laundry
         laundry_hotels = []
         for h in hotels_docs:
-            assoc = h.get("associated_laundry_id") or "lovelaundry"
-            if assoc == lid or (lid == "lovelaundry" and not h.get("associated_laundry_id")):
+            assoc = h.get("associated_laundry_id") or ("lovelaundry" if legacy_unstamped else "")
+            if assoc == lid or (legacy_unstamped and lid == "lovelaundry" and not h.get("associated_laundry_id")):
                 hid = h.get("hotel_id")
                 h_users = [
                     {
@@ -614,8 +616,8 @@ def get_platform_hierarchy(
         # Shops under this laundry
         laundry_shops = []
         for s in shops_docs:
-            assoc = s.get("associated_laundry_id") or "lovelaundry"
-            if assoc == lid or (lid == "lovelaundry" and not s.get("associated_laundry_id")):
+            assoc = s.get("associated_laundry_id") or ("lovelaundry" if legacy_unstamped else "")
+            if assoc == lid or (legacy_unstamped and lid == "lovelaundry" and not s.get("associated_laundry_id")):
                 sid = s.get("shop_id")
                 s_users = [
                     {
@@ -648,7 +650,7 @@ def get_platform_hierarchy(
         laundry_users = []
         for u in users_docs:
             mems = effective_memberships(u)
-            belongs = any(m.get("id") == lid for m in mems) if mems else (lid == "lovelaundry")
+            belongs = any(m.get("id") == lid for m in mems) if mems else (legacy_unstamped and lid == "lovelaundry")
             if belongs:
                 laundry_users.append({
                     "id": str(u.get("_id")),
@@ -662,7 +664,7 @@ def get_platform_hierarchy(
 
         # Quotations under this laundry
         laundry_quotations = [
-            q for q in quotations_list if q.get("laundry_id") == lid or (lid == "lovelaundry" and not q.get("laundry_id"))
+            q for q in quotations_list if q.get("laundry_id") == lid or (legacy_unstamped and lid == "lovelaundry" and not q.get("laundry_id"))
         ]
         linked_q = [q for q in laundry_quotations if q.get("hotel_id")]
         unlinked_q = [q for q in laundry_quotations if not q.get("hotel_id")]

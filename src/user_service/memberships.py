@@ -25,6 +25,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
+from .tenancy import _legacy_unstamped_allowed
 
 LOVE_LAUNDRY_ID = "lovelaundry"
 DEFAULT_HISTORICAL_NAME = "Love Laundry"
@@ -129,6 +130,11 @@ def effective_memberships(user: Dict[str, Any]) -> List[Dict[str, Any]]:
     # Platform administrators are not tenant members by default; they enter
     # a tenant through audited support entry.
     if bool((user or {}).get("platform_admin")) or role == "PLATFORM_ADMIN":
+        return []
+
+    # Pre-tenancy accounts only synthesise the historical-laundry grant while
+    # the migration flag is set; afterwards memberships must be explicit.
+    if not _legacy_unstamped_allowed():
         return []
 
     return [

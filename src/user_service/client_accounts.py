@@ -62,6 +62,7 @@ from .database.main_db import (
 )
 
 from .auth_helper import DISABLED_STATUSES, create_access_token, security, verify_token
+from .tenancy import _legacy_unstamped_allowed
 from .entity_memberships import ENTITY_ROLES, normalize_entity_id
 from .memberships import (
     ACTIVE,
@@ -223,7 +224,7 @@ def resolve_client_entity(
     # Pre-multi-tenancy entity rows have no associated_laundry_id. They belong
     # to the historical laundry, so resolve them there rather than leaving old
     # registrations unable to sign in to their own portal.
-    if slug == historical_laundry_id():
+    if slug == historical_laundry_id() and _legacy_unstamped_allowed():
         scope_query: Dict[str, Any] = {
             "$or": [
                 {"associated_laundry_id": slug},

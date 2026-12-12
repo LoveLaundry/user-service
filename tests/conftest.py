@@ -23,6 +23,7 @@ for _k in ("MONGODB_MAIN_URI", "MONGODB_SECONDARY_URI", "MONGODB_LOCAL_URI"):
 os.environ.setdefault("JWT_SECRET", "test-secret-not-a-real-credential")
 os.environ.setdefault("MASTER_KEY", "test-master-key-not-real")
 os.environ.setdefault("RATE_LIMIT_STORE", "memory")
+os.environ.setdefault("ALLOW_LEGACY_UNSTAMPED", "1")
 
 MOCK_DB_NAME = "mock_user"
 
