@@ -20,6 +20,7 @@ from .routers.admin_routes import router as admin_routes_router
 from .routers.hotels import router as hotels_router
 from .routers.laundries import router as laundries_router
 from .routers.shops import router as shops_router
+from .routers.cron import router as cron_router
 from .security import apply_security, insecure_flags, resolve_origins
 from .services import synchronization_service
 from contextlib import asynccontextmanager
@@ -131,6 +132,7 @@ app.include_router(hotels_router)
 app.include_router(shops_router)
 
 app.include_router(admin_database_router)
+app.include_router(cron_router)
 app.include_router(account_auth_router)
 app.include_router(user_accounts_router)
 app.include_router(client_portal_router)
