@@ -1,31 +1,32 @@
+"""JWT auth helpers for User Service.
+
+The shared token core (secret loading, ``verify_token``, bearer scheme) lives
+in ``ll_common.auth``; this module keeps the user-service-specific account
+reload, tenant-claim refresh, and role dependencies.
+"""
 import os
-from datetime import datetime, timedelta, timezone
+
 from fastapi import HTTPException, Security, status
-from fastapi.security import HTTPBearer
-import jwt
 
-from dotenv import load_dotenv
+from .ll_common import auth as _impl
 
-# pydantic-settings reads .env into its own model, but it does NOT export the
-# values into os.environ, so anything that reads the environment directly
-# (as this module does) needs the file loaded explicitly.
-load_dotenv()
+JWT_SECRET = _impl.JWT_SECRET
+JWT_ALGORITHM = _impl.JWT_ALGORITHM
+security = _impl.security
+verify_token = _impl.verify_token
 
-_jwt_secret = os.getenv("JWT_SECRET")
-if not _jwt_secret:
-    raise RuntimeError("FATAL: JWT_SECRET environment variable is not set. Refusing to start.")
-JWT_SECRET = _jwt_secret
-JWT_ALGORITHM = "HS256"
 # Access tokens are intentionally short-lived. Refresh sessions are opaque,
 # server-tracked credentials issued by auth_sessions.py.
 ACCESS_TOKEN_TTL_HOURS = float(os.getenv("ACCESS_TOKEN_TTL_HOURS", "0.25"))
-
-security = HTTPBearer()
 
 # Statuses that block an account. `unset` is the column default and `active` is
 # the only enabled value, so this is a blocklist rather than an allowlist: an
 # account that was never given a status must keep working.
 DISABLED_STATUSES = {"inactive", "disabled", "suspended", "blocked", "deleted"}
+
+
+def __getattr__(name: str):
+    return getattr(_impl, name)
 
 
 def create_access_token(data: dict, expires_in_hours: float | None = None) -> str:
@@ -36,27 +37,7 @@ def create_access_token(data: dict, expires_in_hours: float | None = None) -> st
     configured ``ACCESS_TOKEN_TTL_HOURS`` default.
     """
     ttl_hours = ACCESS_TOKEN_TTL_HOURS if expires_in_hours is None else float(expires_in_hours)
-    payload = data.copy()
-    now = datetime.now(timezone.utc)
-    payload["exp"] = now + timedelta(hours=ttl_hours)
-    payload["iat"] = now
-    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
-
-
-def verify_token(token: str) -> dict:
-    """Verify and decode a JWT token."""
-    try:
-        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
-        return payload
-    except jwt.ExpiredSignatureError:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="Token has expired"
-        )
-    except jwt.InvalidTokenError:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid authentication token",
-        )
+    return _impl.create_access_token(data, ttl_hours)
 
 
 def _fresh_user(auth_id: str):
