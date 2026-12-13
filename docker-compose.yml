@@ -1,4 +1,19 @@
+name: user-service
+
 services:
-  app:
+  user-backend:
     build: .
+    image: lovelaundry-user-backend:latest
+    container_name: user-backend
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      - "127.0.0.1:${PORT:-8002}:8000"
     restart: unless-stopped
+    networks:
+      - lovelaundry
+
+networks:
+  lovelaundry:
+    name: lovelaundry
