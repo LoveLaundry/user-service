@@ -107,6 +107,38 @@ def test_platform_admin_can_create_hotel(client, mocked_db):
     assert data["associated_laundry_id"] == "lovelaundry"
 
 
+def test_hotel_code_is_normalised_and_length_checked(client, mocked_db):
+    _seed_laundry(mocked_db, "lovelaundry", "Love Laundry")
+    _, token = _seed_user(mocked_db, "platform-admin", role="PLATFORM_ADMIN", platform_admin=True)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    created = client.post(
+        "/hotels",
+        json={
+            "hotel_id": "goldi-sands",
+            "name": "Goldi Sands",
+            "hotel_code": "gs",
+            "associated_laundry_id": "lovelaundry",
+        },
+        headers=headers,
+    )
+    assert created.status_code == 201
+    assert created.json()["hotel_code"] == "GS"
+
+    # The tag format only carries 1-5 characters, so longer codes are refused.
+    too_long = client.post(
+        "/hotels",
+        json={
+            "hotel_id": "cinnamon-grand",
+            "name": "Cinnamon Grand",
+            "hotel_code": "CINNAMON",
+            "associated_laundry_id": "lovelaundry",
+        },
+        headers=headers,
+    )
+    assert too_long.status_code == 422
+
+
 def test_non_platform_admin_cannot_create_hotel(client, mocked_db):
     _seed_laundry(mocked_db, "lovelaundry", "Love Laundry")
     _, token = _seed_user(mocked_db, "regular-admin", role="ADMIN")

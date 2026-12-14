@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from ..auth_helper import create_access_token, get_current_user
 from ..client_accounts import (
@@ -36,6 +36,23 @@ from ..tenancy import is_platform_context, resolve_laundry_id
 router = APIRouter(tags=["hotels"])
 
 MAX_SEARCH_LENGTH = 100
+# Linen tag IDs embed the hotel code (2 item letters + 1-5 owner chars +
+# series + sequence + checksum), so anything longer cannot be printed.
+HOTEL_CODE_PATTERN = re.compile(r"^[A-Za-z0-9]{1,5}$")
+
+
+def _clean_hotel_code(value: Optional[str]) -> Optional[str]:
+    """Normalise a hotel code, rejecting values the tag format cannot carry."""
+    if value is None:
+        return None
+    code = str(value).strip().upper()
+    if not code:
+        return None
+    if not HOTEL_CODE_PATTERN.match(code):
+        raise ValueError("hotel_code must be 1-5 letters or digits")
+    return code
+
+
 EDITABLE_FIELDS = (
     "name",
     "hotel_code",
@@ -122,6 +139,11 @@ class HotelCreate(BaseModel):
     admin_password: Optional[str] = Field(default=None, min_length=8, max_length=128)
     admin_email: Optional[str] = Field(default=None, max_length=120)
 
+    @field_validator("hotel_code")
+    @classmethod
+    def _validate_hotel_code(cls, value: Optional[str]) -> Optional[str]:
+        return _clean_hotel_code(value)
+
 
 class HotelUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=120)
@@ -135,6 +157,11 @@ class HotelUpdate(BaseModel):
     description: Optional[str] = Field(default=None, max_length=500)
     subscription_plan: Optional[str] = Field(default=None, max_length=40)
     plan_limits: Optional[str] = Field(default=None, max_length=255)
+
+    @field_validator("hotel_code")
+    @classmethod
+    def _validate_hotel_code(cls, value: Optional[str]) -> Optional[str]:
+        return _clean_hotel_code(value)
 
 
 class StatusPayload(BaseModel):
