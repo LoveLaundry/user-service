@@ -139,6 +139,23 @@ def test_hotel_code_is_normalised_and_length_checked(client, mocked_db):
     assert too_long.status_code == 422
 
 
+def test_hotel_code_can_be_corrected_after_creation(client, mocked_db):
+    """An invalid stored code must be fixable without touching anything else."""
+
+    _seed_laundry(mocked_db, "lovelaundry", "Love Laundry")
+    _seed_hotel(mocked_db, "goldi-sands", "Goldi Sands")
+    _, token = _seed_user(mocked_db, "platform-admin", role="PLATFORM_ADMIN", platform_admin=True)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    response = client.put("/hotels/goldi-sands", json={"hotel_code": "gs"}, headers=headers)
+    assert response.status_code == 200
+    assert response.json()["hotel_code"] == "GS"
+
+    # A code the tag format cannot carry is refused, not silently stored.
+    rejected = client.put("/hotels/goldi-sands", json={"hotel_code": "GOLDISANDS"}, headers=headers)
+    assert rejected.status_code == 422
+
+
 def test_non_platform_admin_cannot_create_hotel(client, mocked_db):
     _seed_laundry(mocked_db, "lovelaundry", "Love Laundry")
     _, token = _seed_user(mocked_db, "regular-admin", role="ADMIN")
